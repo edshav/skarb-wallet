@@ -153,7 +153,7 @@ func (asset *Asset) TicketPrice() (*TicketPriceResponse, error) {
 // Returns a slice of hashes for tickets purchased.
 //
 // An empty vspHost requests a direct (solo) purchase: no VSP client is
-// created and request.VSPClient stays nil, which the vendored
+// created and request.VSPClient stays nil, which
 // wallet.purchaseTickets natively treats as "no fee reservation, no fee
 // processing" while still deriving voting rights from VotingAccount. The
 // ticket must then be voted by a voting-enabled wallet holding this seed —
@@ -657,7 +657,7 @@ func (asset *Asset) StartTicketBuyer(passphrase string) error {
 	ctx, cancel := asset.ShutdownContextWithCancel()
 
 	// Solo mode: leave cfg.VspClient nil — buyTicket's PurchaseTicketsRequest
-	// then carries no VSPClient and the vendored purchaseTickets natively
+	// then carries no VSPClient and the wallet's purchaseTickets natively
 	// skips fee reservation/processing, deriving voting rights from the
 	// purchase account (same mechanism as a manual Direct buy). The ticket
 	// must be voted by a voting-enabled wallet holding this seed.
