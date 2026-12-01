@@ -29,6 +29,8 @@ require (
 	github.com/monetarium/monetarium-node/chaincfg/chainhash v1.3.15
 	github.com/monetarium/monetarium-node/cointype v1.3.15
 	github.com/monetarium/monetarium-node/connmgr v1.3.15
+	github.com/monetarium/monetarium-node/dcrec v1.3.15
+	github.com/monetarium/monetarium-node/dcrec/secp256k1 v1.3.15
 	github.com/monetarium/monetarium-node/dcrutil v1.3.15
 	github.com/monetarium/monetarium-node/hdkeychain v1.3.15
 	github.com/monetarium/monetarium-node/txscript v1.3.15
@@ -93,9 +95,7 @@ require (
 	github.com/monetarium/monetarium-node/crypto/rand v1.3.15 // indirect
 	github.com/monetarium/monetarium-node/crypto/ripemd160 v1.3.15 // indirect
 	github.com/monetarium/monetarium-node/database v1.3.15 // indirect
-	github.com/monetarium/monetarium-node/dcrec v1.3.15 // indirect
 	github.com/monetarium/monetarium-node/dcrec/edwards v1.3.15 // indirect
-	github.com/monetarium/monetarium-node/dcrec/secp256k1 v1.3.15 // indirect
 	github.com/monetarium/monetarium-node/dcrjson v1.3.15 // indirect
 	github.com/monetarium/monetarium-node/gcs v1.3.15 // indirect
 	github.com/monetarium/monetarium-node/mixing v1.3.15 // indirect
