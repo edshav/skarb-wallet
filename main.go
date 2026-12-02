@@ -26,7 +26,7 @@ const (
 
 var (
 	// Version is the application version. It is set using the -ldflags
-	Version = "0.1.7"
+	Version = "0.1.8"
 	// BuildDate is the date the application was built. It is set using the -ldflags
 	BuildDate string
 	// BuildEnv is the build environment. It is set using the -ldflags

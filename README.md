@@ -4,14 +4,14 @@ Desktop wallet for the [Monetarium](https://github.com/monetarium) network. Buil
 
 **Downloads**
 
-* macOS (Apple Silicon + Intel): [Skarb Wallet 0.1.7 — DMG](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.7/Skarb-Wallet-0.1.7.dmg)
-* Windows x64: [Skarb Wallet 0.1.7 — ZIP](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.7/Skarb-Wallet-0.1.7-windows-amd64.zip)
-* Linux x64: [Skarb Wallet 0.1.7 — TAR.GZ](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.7/Skarb-Wallet-0.1.7-linux-amd64.tar.gz)
+* macOS (Apple Silicon + Intel): [Skarb Wallet 0.1.8 — DMG](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.8/Skarb-Wallet-0.1.8.dmg)
+* Windows x64: [Skarb Wallet 0.1.8 — ZIP](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.8/Skarb-Wallet-0.1.8-windows-amd64.zip)
+* Linux x64: [Skarb Wallet 0.1.8 — TAR.GZ](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.8/Skarb-Wallet-0.1.8-linux-amd64.tar.gz)
 * App Store: coming soon
 * Google Play: coming soon
 * APK: coming soon
 
-VSP fee payments recover from more failures: rejected or unsigned fee transactions are rebuilt and their funds released, an expired fee no longer stays recorded as paid, and dropped tickets stop being retried. [SHA-256 checksums](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.7/SHA256SUMS-0.1.7.txt).
+Skarb now runs on the released Monetarium wallet v1.3.15: sends and ticket purchases no longer spend immature coins or leave dust change that the network rejects. [SHA-256 checksums](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.8/SHA256SUMS-0.1.8.txt).
 
 **Install on macOS**
 
@@ -27,11 +27,11 @@ More detail: [releases/macos](releases/macos/README.md). Release history: [GitHu
 
 **Install on Linux**
 
-1. Download [Skarb Wallet 0.1.7](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.7/Skarb-Wallet-0.1.7-linux-amd64.tar.gz) and unpack it.
+1. Download [Skarb Wallet 0.1.8](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.8/Skarb-Wallet-0.1.8-linux-amd64.tar.gz) and unpack it.
 2. Copy the binary, launcher, and icon:
 
 ```bash
-cd Skarb-Wallet-0.1.7-linux-amd64
+cd Skarb-Wallet-0.1.8-linux-amd64
 mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/256x256/apps
 cp skarb ~/.local/bin/
 cp skarb.desktop ~/.local/share/applications/
@@ -44,8 +44,8 @@ More detail: [releases/linux](releases/linux/README.md).
 
 **Install on Windows**
 
-1. Download [Skarb Wallet 0.1.7](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.7/Skarb-Wallet-0.1.7-windows-amd64.zip) and extract the ZIP.
-2. Open the extracted `Skarb-Wallet-0.1.7-windows-amd64` folder and run `skarb.exe`.
+1. Download [Skarb Wallet 0.1.8](https://github.com/monetarium/skarb-wallet/releases/download/v0.1.8/Skarb-Wallet-0.1.8-windows-amd64.zip) and extract the ZIP.
+2. Open the extracted `Skarb-Wallet-0.1.8-windows-amd64` folder and run `skarb.exe`.
 
 More detail: [releases/windows](releases/windows/README.md).
 
