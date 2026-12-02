@@ -1104,5 +1104,5 @@ const EN = `
 "tradingNotRunningSend" = "Trading is not running this session: sends from the trading account are paused."
 "tradingNoBondReserve" = "Trading is still setting aside the next bond: try the send again in a minute."
 "tradingNoServer" = "Trading cannot reach the server yet, so it cannot tell what the next bond needs: sends from the trading account wait until it does, or until the VARDEX account is disabled (Bond)."
-"tradingSendOver" = "Trading keeps the rest of this account for orders and bonds: at most %s can be sent."
+"tradingSendOver" = "Trading keeps the rest of this account for orders and bonds: at most %s can be sent, fee included."
 `
