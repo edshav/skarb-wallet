@@ -418,6 +418,7 @@ func (mgr *AssetsManager) DeleteWallet(walletID int, privPass string) error {
 // lock — creation runs on background goroutines while the UI iterates
 // the map.
 func (mgr *AssetsManager) addWallet(wallet sharedW.Asset) {
+	mgr.setTradingGuard(wallet)
 	mgr.walletsMu.Lock()
 	mgr.Assets.DCR.Wallets[wallet.GetWalletID()] = wallet
 	mgr.walletsMu.Unlock()

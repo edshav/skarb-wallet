@@ -162,6 +162,9 @@ func (asset *Asset) PurchaseTickets(account, numTickets int32, vspHost, passphra
 	if !asset.WalletOpened() {
 		return nil, utils.ErrDCRNotInitialized
 	}
+	if err := asset.checkTickets(uint32(account)); err != nil {
+		return nil, err
+	}
 
 	var vspClient *w.VSPClient
 	if vspHost != "" {
@@ -585,6 +588,14 @@ func (asset *Asset) processOneUnpaidVSPTicket(ctx context.Context, hash *chainha
 // this ticket: the ticket's own commitment account when known, otherwise
 // the configured ticket-buyer account, otherwise default account 0.
 func (asset *Asset) vspFeeAccount(ctx context.Context, ticket *w.VSPTicket) int32 {
+	acct := asset.vspFeeAccountOf(ctx, ticket)
+	if asset.checkTickets(uint32(acct)) != nil { // fees never come from the trading account
+		return 0
+	}
+	return acct
+}
+
+func (asset *Asset) vspFeeAccountOf(ctx context.Context, ticket *w.VSPTicket) int32 {
 	if ticket != nil {
 		if addr := ticket.CommitmentAddr(); addr != nil {
 			if known, err := asset.Internal().DCR.KnownAddress(ctx, addr); err == nil {
@@ -637,6 +648,9 @@ func (asset *Asset) StartTicketBuyer(passphrase string) error {
 	// signalled by the purchase account, not the host (TicketBuyerConfigIsSet).
 	if cfg.PurchaseAccount < 0 {
 		return errors.New("ticket buyer config not set for this wallet")
+	}
+	if err := asset.checkTickets(uint32(cfg.PurchaseAccount)); err != nil {
+		return err
 	}
 	if cfg.BalanceToMaintain < 0 {
 		return errors.New("Negative balance to maintain in ticket buyer config")
@@ -881,6 +895,10 @@ func (asset *Asset) buyTickets(ctx context.Context, passphrase string, sdiff dcr
 
 	if !asset.IsTicketBuyerAccountSet() {
 		return utils.ErrTicketPurchaseAccMissing
+	}
+	// Asked at each purchase: trading may be turned on while the buyer runs.
+	if err := asset.checkTickets(uint32(cfg.PurchaseAccount)); err != nil {
+		return err
 	}
 
 	// Same shape as a manual multi-buy: one split funds every ticket (and

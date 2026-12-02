@@ -2,6 +2,8 @@
 
 package libwallet
 
+import sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
+
 // A mobile build has no trading: no DEX client is linked in.
 
 type dexState struct{}
@@ -21,3 +23,5 @@ func (mgr *AssetsManager) StartTrading(startupPass string, stage func(string)) e
 func (mgr *AssetsManager) guardStartupChange(oldPass, newPass string, newType int32) (func(), error) {
 	return func() {}, nil
 }
+
+func (mgr *AssetsManager) setTradingGuard(wallet sharedW.Asset) {}

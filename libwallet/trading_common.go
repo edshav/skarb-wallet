@@ -2,6 +2,7 @@ package libwallet
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 
@@ -18,6 +19,10 @@ var (
 	ErrStartupPIN                = errors.New(utils.ErrTradingStartupPIN)
 	ErrTradingWalletUnusable     = errors.New(utils.ErrTradingWalletUnusable)
 	ErrStartupPassphraseInUse    = errors.New(utils.ErrStartupPassphraseInUse)
+	ErrTradingAccountTickets     = errors.New(utils.ErrTradingAccountTickets)
+	ErrTradingNotRunning         = errors.New(utils.ErrTradingNotRunning)
+	ErrTradingNoBondReserve      = errors.New(utils.ErrTradingNoBondReserve)
+	ErrTradingNoServer           = errors.New(utils.ErrTradingNoServer)
 )
 
 // The stages of the DEX login at start, for StartTrading's stage callback.
@@ -34,3 +39,13 @@ var dexLogWriter io.Writer = os.Stdout
 
 // UseDEXLogWriter sets where the DEX client logs.
 func UseDEXLogWriter(w io.Writer) { dexLogWriter = w }
+
+// TradingSendOverError refuses a VAR send from the trading account larger
+// than core's available VAR, naming it.
+type TradingSendOverError struct {
+	Available int64 // atoms
+}
+
+func (e *TradingSendOverError) Error() string {
+	return fmt.Sprintf("%s:%d", utils.ErrTradingSendOver, e.Available)
+}
