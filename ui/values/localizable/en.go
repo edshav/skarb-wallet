@@ -1087,4 +1087,6 @@ const EN = `
 "walletCannotTrade" = "This wallet cannot trade:"
 "tradingNoSeedWords" = "it has no stored seed words."
 "tradingWatchOnly" = "it is watch-only."
+"tradingStartupPIN" = "Trading needs a startup password, not a PIN."
+"tradingStartupPasswordGuards" = "With trading on, your startup password also protects this wallet's spending password: choose one as strong."
 `

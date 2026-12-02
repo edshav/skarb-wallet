@@ -20,6 +20,7 @@ import (
 	"github.com/monetarium/monetarium-wallet/wallet"
 
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
+	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
 	"github.com/monetarium/skarb-wallet/libwallet/utils"
 )
 
@@ -37,7 +38,7 @@ var dexNets = map[utils.NetworkType]dex.Network{
 
 const (
 	// tradingWalletKey, in the app config of each network, holds the trading
-	// wallet's ID from the moment core is initialized with its DEX app seed.
+	// wallet's ID from the moment core has its VAR wallet: trading is on.
 	tradingWalletKey = "dex_trading_wallet"
 	// tradingAccountKey, in a wallet's own config, holds its trading account.
 	// A reset of the trading data leaves it: the account cannot be deleted.
@@ -80,7 +81,11 @@ func (mgr *AssetsManager) TradingWalletID() int {
 // account and a native wallet for each other coin the VARDEX server lists.
 // The refusals that need no DEX client come first, so a refused turn-on
 // leaves no DEX data, and so does a VARDEX server out of reach.
-func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass string) error {
+//
+// Trading counts as on once the VAR wallet exists. A turn-on cut short
+// before that, with the DEX client already initialized from this wallet's
+// seed, resumes; one initialized from another wallet's is refused.
+func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass string) (err error) {
 	if !mgr.dex.turnOn.TryLock() {
 		return ErrTradingTurningOn
 	}
@@ -102,6 +107,13 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 	if !mgr.IsStartupSecuritySet() {
 		return ErrStartupPassphraseRequired
 	}
+	// The startup passphrase guards the spending passphrase core stores, so a
+	// PIN is too weak for it.
+	secType := sharedW.PassphraseTypePass
+	mgr.ReadAppConfigValue(sharedW.StartupSecurityTypeConfigKey, &secType)
+	if secType == sharedW.PassphraseTypePin {
+		return ErrStartupPIN
+	}
 	if err := mgr.VerifyStartupPassphrase(startupPass); err != nil {
 		return err
 	}
@@ -114,38 +126,64 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 		return err
 	}
 
+	// Before core starts: its start opens the VAR wallet it already holds.
+	dcrw := w.Internal().DCR
+	mon.SetHostWallet(dcrw, hostSyncer{dcrw}, acct)
 	c, err := mgr.startDEX()
 	if err != nil {
 		return err
 	}
-	if c.IsInitialized() {
-		return ErrTradingSetUp
-	}
+	// Core binds a VAR wallet it holds to the wallet handed over when it
+	// started, so one left running by a turn-on that did not turn trading on
+	// could bind another wallet's account at the next turn-on.
+	defer func() {
+		if err != nil && mgr.TradingWalletID() == -1 {
+			mgr.stopCore(false)
+			// Core may have unlocked the account and does not lock it as it
+			// stops; an account already locked returns an error, ignored.
+			_ = dcrw.LockAccount(context.Background(), acct)
+		}
+	}()
 	// Needs no credentials, so a server out of reach leaves core as it was.
 	xc, err := c.GetDEXConfig(host, nil)
 	if err != nil {
 		return fmt.Errorf("reading the VARDEX server's config: %w", err)
 	}
 	appPW := []byte(startupPass)
-	if _, err := c.InitializeClient(appPW, &seed); err != nil {
-		return fmt.Errorf("initializing the DEX client: %w", err)
+	if c.IsInitialized() {
+		// A turn-on cut short resumes only with the wallet core's seed came
+		// from: the DEX app seed is that wallet's alone.
+		coreSeed, err := c.ExportSeed(appPW)
+		if err != nil {
+			return fmt.Errorf("reading the DEX client's seed: %w", err)
+		}
+		if coreSeed != seed {
+			return ErrTradingSetUp
+		}
+		if err := c.Login(appPW); err != nil {
+			return fmt.Errorf("logging in to the DEX client: %w", err)
+		}
+	} else {
+		if _, err := c.InitializeClient(appPW, &seed); err != nil {
+			return fmt.Errorf("initializing the DEX client: %w", err)
+		}
+		if err := c.Login(appPW); err != nil {
+			return fmt.Errorf("logging in to the DEX client: %w", err)
+		}
+	}
+
+	if c.WalletState(mon.BipID) == nil {
+		err = c.CreateWallet(appPW, []byte(spendingPass), &core.WalletForm{
+			AssetID: mon.BipID,
+			Type:    mon.WalletTypeHost,
+			Config:  map[string]string{},
+		})
+		if err != nil {
+			return fmt.Errorf("creating the DEX's VAR wallet: %w", err)
+		}
 	}
 	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, walletID); err != nil {
 		return fmt.Errorf("marking trading on: %w", err)
-	}
-
-	if err := c.Login(appPW); err != nil {
-		return fmt.Errorf("logging in to the DEX client: %w", err)
-	}
-	dcrw := w.Internal().DCR
-	mon.SetHostWallet(dcrw, hostSyncer{dcrw}, acct)
-	err = c.CreateWallet(appPW, []byte(spendingPass), &core.WalletForm{
-		AssetID: mon.BipID,
-		Type:    mon.WalletTypeHost,
-		Config:  map[string]string{},
-	})
-	if err != nil {
-		return fmt.Errorf("creating the DEX's VAR wallet: %w", err)
 	}
 	// From here on each step needs only the startup passphrase and skips what
 	// is done, so a start with trading on can finish a turn-on cut short.
@@ -261,11 +299,16 @@ func (mgr *AssetsManager) startDEX() (*core.Core, error) {
 	return c, nil
 }
 
-// stopDEX stops the DEX client, if one runs, and waits for it.
-func (mgr *AssetsManager) stopDEX() {
+// stopDEX stops the DEX client, if one runs, and waits for it; none starts
+// after it.
+func (mgr *AssetsManager) stopDEX() { mgr.stopCore(true) }
+
+// stopCore stops the DEX client, if one runs, and waits for it. With final
+// set, no client starts after it.
+func (mgr *AssetsManager) stopCore(final bool) {
 	mgr.dex.mu.Lock()
 	defer mgr.dex.mu.Unlock()
-	mgr.dex.closed = true
+	mgr.dex.closed = mgr.dex.closed || final
 	if mgr.dex.core == nil {
 		return
 	}

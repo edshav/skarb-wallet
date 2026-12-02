@@ -1194,10 +1194,12 @@ const (
 	StrFeeRateAboveMax                       = "feeRateAboveMax"
 	StrFeeRateNotSupported                   = "feeRateNotSupported"
 	// Turning trading on: the refusals that need no DEX client.
-	StrTradingNotAvailable         = "tradingNotAvailable"
-	StrTradingSetUp                = "tradingSetUp"
-	StrTradingNeedsStartupPassword = "tradingNeedsStartupPassword"
-	StrWalletCannotTrade           = "walletCannotTrade"
-	StrTradingNoSeedWords          = "tradingNoSeedWords"
-	StrTradingWatchOnly            = "tradingWatchOnly"
+	StrTradingNotAvailable          = "tradingNotAvailable"
+	StrTradingSetUp                 = "tradingSetUp"
+	StrTradingNeedsStartupPassword  = "tradingNeedsStartupPassword"
+	StrWalletCannotTrade            = "walletCannotTrade"
+	StrTradingNoSeedWords           = "tradingNoSeedWords"
+	StrTradingWatchOnly             = "tradingWatchOnly"
+	StrTradingStartupPIN            = "tradingStartupPIN"
+	StrTradingStartupPasswordGuards = "tradingStartupPasswordGuards"
 )

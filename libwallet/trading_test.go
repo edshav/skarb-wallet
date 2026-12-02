@@ -62,6 +62,13 @@ func TestTurnOnRefusedBeforeCore(t *testing.T) {
 		t.Error("trading not available on simnet")
 	}
 	refused(mgr, "no startup passphrase", w.GetWalletID(), spend, "", ErrStartupPassphraseRequired)
+	if err := mgr.SetStartupPassphrase("1234", sharedW.PassphraseTypePin); err != nil {
+		t.Fatal(err)
+	}
+	refused(mgr, "startup PIN", w.GetWalletID(), spend, "1234", ErrStartupPIN)
+	if err := mgr.RemoveStartupPassphrase("1234"); err != nil {
+		t.Fatal(err)
+	}
 	if err := mgr.SetStartupPassphrase(startup, sharedW.PassphraseTypePass); err != nil {
 		t.Fatal(err)
 	}

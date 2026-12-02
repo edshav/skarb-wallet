@@ -13,6 +13,7 @@ var (
 	ErrTradingTurningOn          = errors.New("trading_turning_on")
 	ErrWatchOnly                 = errors.New("trading_watch_only_wallet")
 	ErrStartupPassphraseRequired = errors.New("trading_needs_startup_passphrase")
+	ErrStartupPIN                = errors.New("trading_startup_pin")
 )
 
 // dexLogWriter takes the DEX client's log.

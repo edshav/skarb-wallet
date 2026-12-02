@@ -20,6 +20,7 @@ import (
 	"decred.org/dcrdex/client/asset/mon"
 	"decred.org/dcrdex/client/core"
 	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
+	"github.com/monetarium/monetarium-node/txscript/stdaddr"
 
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
 	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
@@ -52,15 +53,10 @@ type tradingHarness struct {
 	core *core.Core
 }
 
-func newTradingHarness(t *testing.T) *tradingHarness {
+// newSyncedWallet adds a wallet synced to the VAR harness to mgr.
+func newSyncedWallet(t *testing.T, mgr *AssetsManager, name string) *dcr.Asset {
 	t.Helper()
-	dir := t.TempDir()
-	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(mgr.Shutdown)
-	a, err := mgr.CreateNewDCRWallet("w", hSpend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	a, err := mgr.CreateNewDCRWallet(name, hSpend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,10 +66,28 @@ func newTradingHarness(t *testing.T) *tradingHarness {
 	if err := w.SpvSync(); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "wallet sync", time.Minute, w.IsSynced)
+	waitFor(t, name+" sync", time.Minute, w.IsSynced)
+	return w
+}
+
+func newHarnessManager(t *testing.T) *AssetsManager {
+	t.Helper()
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
 	if err := mgr.SetStartupPassphrase(hStartup, sharedW.PassphraseTypePass); err != nil {
 		t.Fatal(err)
 	}
+	return mgr
+}
+
+func newTradingHarness(t *testing.T) *tradingHarness {
+	t.Helper()
+	mgr := newHarnessManager(t)
+	w := newSyncedWallet(t, mgr, "w")
 	if err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup); err != nil {
 		t.Fatal(err)
 	}
@@ -280,4 +294,89 @@ func TestOrderSkipsExpiryOutput(t *testing.T) {
 		t.Fatalf("2-lot order placed, funded by %d coins", len(o.FundingCoins))
 	}
 	t.Logf("2-lot order refused: %v", err)
+}
+
+// TestTurnOnResumes checks a turn-on cut short after core was initialized and
+// before it had its VAR wallet: trading is still off, a turn-on with another
+// wallet is refused, and one with the wallet core's seed came from finishes.
+func TestTurnOnResumes(t *testing.T) {
+	mgr := newHarnessManager(t)
+	a := newSyncedWallet(t, mgr, "a")
+	b := newSyncedWallet(t, mgr, "b")
+
+	// The cut: core initialized from a's DEX app seed, nothing after.
+	seed, err := mgr.DEXAppSeed(a.GetWalletID(), hSpend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.InitializeClient([]byte(hStartup), &seed); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.TradingWalletID() != -1 {
+		t.Fatalf("trading on with core initialized and no VAR wallet")
+	}
+
+	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup); err != ErrTradingSetUp {
+		t.Fatalf("turn-on with another wallet: %v, want %v", err, ErrTradingSetUp)
+	}
+	if mgr.TradingWalletID() != -1 || c.WalletState(mon.BipID) != nil {
+		t.Fatalf("refused turn-on left trading wallet %d, VAR wallet %v", mgr.TradingWalletID(), c.WalletState(mon.BipID))
+	}
+	if mgr.dex.core != nil {
+		t.Fatal("refused turn-on left core running")
+	}
+
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err != nil {
+		t.Fatalf("resumed turn-on: %v", err)
+	}
+	c = mgr.dex.core
+	if mgr.TradingWalletID() != a.GetWalletID() || c.WalletState(mon.BipID) == nil {
+		t.Fatalf("resumed turn-on: trading wallet %d, VAR wallet %v", mgr.TradingWalletID(), c.WalletState(mon.BipID))
+	}
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err != ErrTradingSetUp {
+		t.Fatalf("turn-on with trading on: %v, want %v", err, ErrTradingSetUp)
+	}
+}
+
+// TestRefusedTurnOnLeavesNoBinding checks the case where core holds the first
+// wallet's VAR wallet but trading is not marked on (the mark was lost): a
+// turn-on with another wallet is refused, and the first wallet's turn-on then
+// gives core a VAR wallet over the first wallet's trading account, not the
+// other's.
+func TestRefusedTurnOnLeavesNoBinding(t *testing.T) {
+	mgr := newHarnessManager(t)
+	a := newSyncedWallet(t, mgr, "a")
+	b := newSyncedWallet(t, mgr, "b")
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err != nil {
+		t.Fatal(err)
+	}
+	// The mark lost, core restarted: core holds a's VAR wallet, trading off.
+	mgr.appConfigDelete(tradingWalletKey)
+	mgr.stopCore(false)
+
+	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup); err != ErrTradingSetUp {
+		t.Fatalf("turn-on with another wallet: %v, want %v", err, ErrTradingSetUp)
+	}
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err != nil {
+		t.Fatalf("resumed turn-on: %v", err)
+	}
+	addr, err := mgr.dex.core.NewDepositAddress(mon.BipID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := stdaddr.DecodeAddress(addr, utils.DCRSimnetParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := a.Internal().DCR.KnownAddress(ctx, decoded); err != nil {
+		t.Errorf("core's VAR address %s is not the trading wallet's: %v", addr, err)
+	}
+	if _, err := b.Internal().DCR.KnownAddress(ctx, decoded); err == nil {
+		t.Errorf("core's VAR address %s belongs to the refused wallet", addr)
+	}
 }
