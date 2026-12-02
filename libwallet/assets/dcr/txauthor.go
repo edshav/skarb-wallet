@@ -68,7 +68,7 @@ const maxFeeRateMultiplier = 1000
 // who don't translate.
 // Use std `errors.New` (aliased to stdErrors to avoid clashing with the
 // monetarium-wallet errors package) so that std `errors.Is` works in UI
-// callers — the vendored errors package has its own Is but std-based
+// callers — the wallet's errors package has its own Is but std-based
 // detection is more idiomatic in UI code.
 var (
 	ErrFeeRateBelowMin     = stdErrors.New("fee rate below network minimum")

@@ -44,7 +44,7 @@ func TranslateErr(errStr string) string {
 		}
 		// "subtractfeefromamount: recipient amount ... is less than fee ..." /
 		// "... is below SKA dust threshold ..." / "... does not cover fee ..." /
-		// "... minus fee ... is dust" fire from the vendored txauthor when
+		// "... minus fee ... is dust" fire from the wallet's txauthor when
 		// "subtract fee from recipient" is on and the typed amount can't
 		// even cover its own fee. Became reachable from the live pre-send
 		// estimate (not just Broadcast) once the estimate started honoring

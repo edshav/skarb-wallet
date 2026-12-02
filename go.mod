@@ -22,18 +22,20 @@ require (
 	github.com/kevinburke/nacl v0.0.0-20190829012316-f3ed23dbd7f8
 	github.com/makiuchi-d/gozxing v0.1.1
 	github.com/monetarium/monetarium-explorer v0.0.0-20260420121235-777c59db0ae4
-	github.com/monetarium/monetarium-node/addrmgr v1.3.6
-	github.com/monetarium/monetarium-node/blockchain/stake v1.3.6
-	github.com/monetarium/monetarium-node/blockchain/standalone v1.3.6
-	github.com/monetarium/monetarium-node/chaincfg v1.3.6
-	github.com/monetarium/monetarium-node/chaincfg/chainhash v1.3.6
-	github.com/monetarium/monetarium-node/cointype v1.3.6
-	github.com/monetarium/monetarium-node/connmgr v1.3.6
-	github.com/monetarium/monetarium-node/dcrutil v1.3.6
-	github.com/monetarium/monetarium-node/hdkeychain v1.3.6
-	github.com/monetarium/monetarium-node/txscript v1.3.6
-	github.com/monetarium/monetarium-node/wire v1.3.6
-	github.com/monetarium/monetarium-wallet v1.3.10
+	github.com/monetarium/monetarium-node/addrmgr v1.3.15
+	github.com/monetarium/monetarium-node/blockchain/stake v1.3.15
+	github.com/monetarium/monetarium-node/blockchain/standalone v1.3.15
+	github.com/monetarium/monetarium-node/chaincfg v1.3.15
+	github.com/monetarium/monetarium-node/chaincfg/chainhash v1.3.15
+	github.com/monetarium/monetarium-node/cointype v1.3.15
+	github.com/monetarium/monetarium-node/connmgr v1.3.15
+	github.com/monetarium/monetarium-node/dcrec v1.3.15
+	github.com/monetarium/monetarium-node/dcrec/secp256k1 v1.3.15
+	github.com/monetarium/monetarium-node/dcrutil v1.3.15
+	github.com/monetarium/monetarium-node/hdkeychain v1.3.15
+	github.com/monetarium/monetarium-node/txscript v1.3.15
+	github.com/monetarium/monetarium-node/wire v1.3.15
+	github.com/monetarium/monetarium-wallet v1.3.15
 	github.com/nxadm/tail v1.4.8
 	github.com/onsi/ginkgo v1.16.5
 	github.com/onsi/gomega v1.27.1
@@ -51,7 +53,6 @@ require (
 
 require (
 	decred.org/cspp/v2 v2.4.0 // indirect
-	gioui.org/cpu v0.0.0-20220412190645-f1e9e8c3b1f7 // indirect
 	gioui.org/shader v1.0.8 // indirect
 	github.com/AndreasBriese/bbloom v0.0.0-20190825152654-46b345b51c96 // indirect
 	github.com/StackExchange/wmi v1.2.1 // indirect
@@ -89,18 +90,16 @@ require (
 	github.com/jrick/bitset v1.0.0 // indirect
 	github.com/jrick/wsrpc/v2 v2.3.8 // indirect
 	github.com/klauspost/cpuid/v2 v2.2.8 // indirect
-	github.com/monetarium/monetarium-node/container/lru v1.3.6 // indirect
-	github.com/monetarium/monetarium-node/crypto/blake256 v1.3.6 // indirect
-	github.com/monetarium/monetarium-node/crypto/rand v1.3.6 // indirect
-	github.com/monetarium/monetarium-node/crypto/ripemd160 v1.3.6 // indirect
-	github.com/monetarium/monetarium-node/database v1.3.6 // indirect
-	github.com/monetarium/monetarium-node/dcrec v1.3.6 // indirect
-	github.com/monetarium/monetarium-node/dcrec/edwards v1.3.6 // indirect
-	github.com/monetarium/monetarium-node/dcrec/secp256k1 v1.3.6 // indirect
-	github.com/monetarium/monetarium-node/dcrjson v1.3.6 // indirect
-	github.com/monetarium/monetarium-node/gcs v1.3.6 // indirect
-	github.com/monetarium/monetarium-node/mixing v1.3.6 // indirect
-	github.com/monetarium/monetarium-node/rpc/jsonrpc/types v1.3.6 // indirect
+	github.com/monetarium/monetarium-node/container/lru v1.3.15 // indirect
+	github.com/monetarium/monetarium-node/crypto/blake256 v1.3.15 // indirect
+	github.com/monetarium/monetarium-node/crypto/rand v1.3.15 // indirect
+	github.com/monetarium/monetarium-node/crypto/ripemd160 v1.3.15 // indirect
+	github.com/monetarium/monetarium-node/database v1.3.15 // indirect
+	github.com/monetarium/monetarium-node/dcrec/edwards v1.3.15 // indirect
+	github.com/monetarium/monetarium-node/dcrjson v1.3.15 // indirect
+	github.com/monetarium/monetarium-node/gcs v1.3.15 // indirect
+	github.com/monetarium/monetarium-node/mixing v1.3.15 // indirect
+	github.com/monetarium/monetarium-node/rpc/jsonrpc/types v1.3.15 // indirect
 	github.com/nu7hatch/gouuid v0.0.0-20131221200532-179d4d0c4d8d // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/sergi/go-diff v1.2.0 // indirect
@@ -123,13 +122,6 @@ require (
 // the android OS using gomobile. This replace can be removed once any
 // of those projects update their github.com/lib/pq dependency.
 replace github.com/lib/pq => github.com/lib/pq v1.10.4
-
-// Local patch of monetarium-wallet@v1.3.10: receivedTx tolerates duplicate
-// MsgTx (silently drops repeats within an LRU window) instead of treating
-// every duplicate as a "received unrequested tx" protocol violation. Needed
-// because monetarium-node pushes SKAn txs a second time outside the
-// standard inv→getdata→tx exchange. See _vendored/monetarium-wallet/p2p/peering.go.
-replace github.com/monetarium/monetarium-wallet => ./_vendored/monetarium-wallet
 
 // https://github.com/ukane-philemon/dcrdex/tree/btc-node
 
