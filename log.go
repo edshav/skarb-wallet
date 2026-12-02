@@ -84,6 +84,7 @@ func init() {
 	send.UseLogger(winLog)
 	root.UseLogger(winLog)
 	libwallet.UseLogger(dlwlLog)
+	libwallet.UseDEXLogWriter(logWriter{mainLogger})
 	dcr.UseLogger(monLog)
 	load.UseLogger(log)
 	components.UseLogger(winLog)

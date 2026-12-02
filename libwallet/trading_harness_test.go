@@ -1,0 +1,283 @@
+//go:build harness && !android && !ios
+
+// Requires monetarium-dex's VAR, BTC, LTC and dcrdex simnet harnesses.
+
+package libwallet
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"decred.org/dcrdex/client/asset/btc"
+	"decred.org/dcrdex/client/asset/mon"
+	"decred.org/dcrdex/client/core"
+	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
+
+	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
+	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
+	"github.com/monetarium/skarb-wallet/libwallet/utils"
+)
+
+const hSpend, hStartup = "spending pass", "startup pass"
+
+// varCtl runs one of the VAR harness's ctl scripts.
+func varCtl(t *testing.T, script string, args ...string) string {
+	t.Helper()
+	home, _ := os.UserHomeDir()
+	cmd := exec.Command(filepath.Join(home, "dextest", "var", "harness-ctl", script), args...)
+	cmd.Dir = filepath.Dir(cmd.Path)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %v: %v: %s", script, args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func mineVAR(t *testing.T, n int) { varCtl(t, "mine-alpha", strconv.Itoa(n)) }
+
+// tradingHarness is a simnet Skarb with one wallet synced to the VAR harness
+// and trading turned on with it.
+type tradingHarness struct {
+	mgr  *AssetsManager
+	w    *dcr.Asset
+	acct uint32
+	core *core.Core
+}
+
+func newTradingHarness(t *testing.T) *tradingHarness {
+	t.Helper()
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	a, err := mgr.CreateNewDCRWallet("w", hSpend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := a.(*dcr.Asset)
+	// The VAR harness's alpha and beta nodes.
+	w.SaveUserConfigValue(sharedW.SpvPersistentPeerAddressesConfigKey, "127.0.0.1:19660;127.0.0.1:19670")
+	if err := w.SpvSync(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "wallet sync", time.Minute, w.IsSynced)
+	if err := mgr.SetStartupPassphrase(hStartup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup); err != nil {
+		t.Fatal(err)
+	}
+	h := &tradingHarness{mgr: mgr, w: w, core: mgr.dex.core}
+	h.acct = uint32(w.ReadInt32ConfigValueForKey(tradingAccountKey, -1))
+	for _, id := range []uint32{mon.BipID, btc.BipID} {
+		waitFor(t, fmt.Sprintf("DEX %d wallet sync", id), 2*time.Minute, func() bool {
+			s := h.core.WalletState(id)
+			return s != nil && s.Synced
+		})
+	}
+	return h
+}
+
+func waitFor(t *testing.T, what string, d time.Duration, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// fund sends amt VAR from the harness's alpha wallet to the trading account,
+// with the given expiry (0: none), mines a block and waits for the trading
+// account to hold it. It returns the output's outpoint as txid:vout.
+func (h *tradingHarness) fund(t *testing.T, amt float64, expiry int64) string {
+	t.Helper()
+	addr, err := h.w.CurrentAddress(int32(h.acct))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var utxos []struct {
+		Txid   string  `json:"txid"`
+		Vout   uint32  `json:"vout"`
+		Tree   int8    `json:"tree"`
+		Amount float64 `json:"amount,string"`
+	}
+	if err := json.Unmarshal([]byte(varCtl(t, "alpha", "listunspent", "1", "9999999", "[]", "default")), &utxos); err != nil {
+		t.Fatal(err)
+	}
+	const fee = 0.001
+	in := -1
+	for i, u := range utxos {
+		if u.Tree == 0 && u.Amount >= amt+fee+1 {
+			in = i
+			break
+		}
+	}
+	if in < 0 {
+		t.Fatalf("alpha has no regular output over %v VAR", amt+fee+1)
+	}
+	u := utxos[in]
+	change := varCtl(t, "alpha", "getnewaddress")
+	inputs, _ := json.Marshal([]map[string]any{{"txid": u.Txid, "vout": u.Vout, "tree": u.Tree, "amount": u.Amount}})
+	outs, _ := json.Marshal(map[string]string{
+		addr:   strconv.FormatFloat(amt, 'f', 8, 64),
+		change: strconv.FormatFloat(u.Amount-amt-fee, 'f', 8, 64),
+	})
+	raw := varCtl(t, "alpha", "createrawtransaction", string(inputs), string(outs), "0", strconv.FormatInt(expiry, 10))
+	var signed struct {
+		Hex      string `json:"hex"`
+		Complete bool   `json:"complete"`
+	}
+	if err := json.Unmarshal([]byte(varCtl(t, "alpha", "signrawtransaction", raw)), &signed); err != nil || !signed.Complete {
+		t.Fatalf("signing: %v, complete %v", err, signed.Complete)
+	}
+	txid := varCtl(t, "alpha", "sendrawtransaction", signed.Hex)
+	mineVAR(t, 1)
+
+	vout := -1
+	var dec struct {
+		Expiry uint32 `json:"expiry"`
+		Vout   []struct {
+			N            int `json:"n"`
+			ScriptPubKey struct {
+				Addresses []string `json:"addresses"`
+			} `json:"scriptPubKey"`
+		} `json:"vout"`
+	}
+	if err := json.Unmarshal([]byte(varCtl(t, "alpha", "decoderawtransaction", signed.Hex)), &dec); err != nil {
+		t.Fatal(err)
+	}
+	if int64(dec.Expiry) != expiry {
+		t.Fatalf("tx expiry %d, want %d", dec.Expiry, expiry)
+	}
+	for _, o := range dec.Vout {
+		if len(o.ScriptPubKey.Addresses) == 1 && o.ScriptPubKey.Addresses[0] == addr {
+			vout = o.N
+		}
+	}
+	if vout < 0 {
+		t.Fatal("no output to the trading account")
+	}
+	op := fmt.Sprintf("%s:%d", txid, vout)
+	waitFor(t, "trading account to see "+op, time.Minute, func() bool { return h.ownsOutpoint(op) })
+	return op
+}
+
+// ownsOutpoint is whether the trading wallet holds op's transaction.
+func (h *tradingHarness) ownsOutpoint(op string) bool {
+	txid, _, _ := strings.Cut(op, ":")
+	hash, err := chainhash.NewHashFromStr(txid)
+	if err != nil {
+		return false
+	}
+	txs, _, err := h.w.Internal().DCR.GetTransactionsByHashes(context.Background(), []*chainhash.Hash{hash})
+	return err == nil && len(txs) == 1
+}
+
+// TestOrderSkipsExpiryOutput is item 11's order test: the trading wallet
+// receives a transaction with an expiry; an order placed within coinbase
+// maturity is not funded from its output: it is funded from other coins or
+// refused.
+func TestOrderSkipsExpiryOutput(t *testing.T) {
+	h := newTradingHarness(t)
+	appPW := []byte(hStartup)
+	host := vardexHosts[utils.Simulation]
+
+	xc, err := h.core.GetDEXConfig(host, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ba := xc.BondAssets["var"]
+	if ba == nil {
+		t.Fatal("server has no VAR bond asset")
+	}
+	// Just enough for the bond and its fee, so its change cannot fund a lot.
+	h.fund(t, float64(ba.Amt)/1e8+0.01, 0)
+	assetID := uint32(mon.BipID)
+	if _, err := h.core.PostBond(&core.PostBondForm{Addr: host, AppPass: appPW, Asset: &assetID, Bond: ba.Amt}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the server to hold the bond", 3*time.Minute, func() bool {
+		x, err := h.core.Exchange(host)
+		if err == nil && x.Auth.LiveStrength >= 1 {
+			return true
+		}
+		mineVAR(t, 1)
+		time.Sleep(2 * time.Second)
+		return false
+	})
+
+	height, _ := strconv.ParseInt(varCtl(t, "alpha", "getblockcount"), 10, 64)
+	expiring := h.fund(t, 5, height+200)
+	plain := h.fund(t, 2.5, 0) // a lot and the bond reserve: core funds it through a split
+
+	order := func(lots uint64) (*core.Order, error) {
+		return h.core.Trade(appPW, &core.TradeForm{
+			Host: host, IsLimit: true, Sell: true,
+			Base: mon.BipID, Quote: btc.BipID,
+			Qty: lots * 1e8, Rate: 1_000_000,
+		})
+	}
+	// spent lists the coins an order takes: its funding coins and, since core
+	// may fund it through a split transaction, their transactions' inputs.
+	spent := func(o *core.Order) map[string]bool {
+		t.Helper()
+		ops := map[string]bool{}
+		for _, c := range o.FundingCoins {
+			ops[c.StringID] = true
+			txid, _, _ := strings.Cut(c.StringID, ":")
+			hash, err := chainhash.NewHashFromStr(txid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			txs, _, err := h.w.Internal().DCR.GetTransactionsByHashes(context.Background(), []*chainhash.Hash{hash})
+			if err != nil || len(txs) != 1 {
+				t.Fatalf("funding coin %s's tx: %v", c.StringID, err)
+			}
+			for _, in := range txs[0].TxIn {
+				ops[in.PreviousOutPoint.Hash.String()+":"+strconv.Itoa(int(in.PreviousOutPoint.Index))] = true
+			}
+		}
+		return ops
+	}
+	check := func(o *core.Order) map[string]bool {
+		t.Helper()
+		ops := spent(o)
+		if ops[expiring] {
+			t.Errorf("order %s funded from the expiry output %s", o.ID, expiring)
+		}
+		return ops
+	}
+
+	// One lot: the plain coin covers it.
+	o, err := order(1)
+	if err != nil {
+		t.Fatalf("1-lot order: %v", err)
+	}
+	// Leave no order booked for a client that is gone.
+	id := o.ID
+	t.Cleanup(func() { h.core.Cancel(id) })
+	if !check(o)[plain] {
+		t.Errorf("1-lot order not funded from the plain coin %s", plain)
+	}
+
+	// Two lots: only the expiry output could fund them.
+	o, err = order(2)
+	if err == nil {
+		check(o)
+		t.Fatalf("2-lot order placed, funded by %d coins", len(o.FundingCoins))
+	}
+	t.Logf("2-lot order refused: %v", err)
+}

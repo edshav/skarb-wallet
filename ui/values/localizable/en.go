@@ -1081,4 +1081,10 @@ const EN = `
 "feeRateBelowMin" = "Rate %s is below the network minimum (%s per KB)"
 "feeRateAboveMax" = "Rate %s exceeds the safety cap (%s per KB)"
 "feeRateNotSupported" = "Custom fee is not supported for this coin type"
+"tradingNotAvailable" = "Trading is not available on %s."
+"tradingSetUp" = "Trading is already set up on this computer."
+"tradingNeedsStartupPassword" = "Trading needs a startup password."
+"walletCannotTrade" = "This wallet cannot trade:"
+"tradingNoSeedWords" = "it has no stored seed words."
+"tradingWatchOnly" = "it is watch-only."
 `

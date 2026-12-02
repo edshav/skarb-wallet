@@ -1,0 +1,142 @@
+//go:build !android && !ios
+
+package libwallet
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
+	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
+	"github.com/monetarium/skarb-wallet/libwallet/utils"
+)
+
+// TestTurnOnRefusedBeforeCore checks the turn-on refusals that need no DEX
+// client: each leaves no DEX data, so a user who never turns trading on, or
+// is refused, gets no core, no DEX database and no request from it.
+func TestTurnOnRefusedBeforeCore(t *testing.T) {
+	const spend, startup = "spending pass", "startup pass"
+	newMgr := func(net utils.NetworkType) (*AssetsManager, sharedW.Asset) {
+		t.Helper()
+		dir := t.TempDir()
+		mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), net)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(mgr.Shutdown)
+		w, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mgr, w
+	}
+	refused := func(mgr *AssetsManager, what string, walletID int, spendPass, startupPass string, want error) {
+		t.Helper()
+		err := mgr.TurnOnTrading(walletID, spendPass, startupPass)
+		if !errors.Is(err, want) && (err == nil || err.Error() != want.Error()) {
+			t.Errorf("%s: turn-on %v, want %v", what, err, want)
+		}
+		if _, err := os.Stat(mgr.dexDir()); !os.IsNotExist(err) {
+			t.Errorf("%s: DEX data at %s (%v)", what, mgr.dexDir(), err)
+		}
+		if mgr.TradingWalletID() != -1 {
+			t.Errorf("%s: trading wallet %d, want none", what, mgr.TradingWalletID())
+		}
+	}
+
+	// No VARDEX server on testnet (nor on mainnet).
+	mgr, w := newMgr(utils.Testnet)
+	if err := mgr.SetStartupPassphrase(startup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.TradingAvailable() {
+		t.Error("trading available on testnet")
+	}
+	refused(mgr, "testnet", w.GetWalletID(), spend, startup, ErrTradingNotAvailable)
+
+	mgr, w = newMgr(utils.Simulation)
+	if !mgr.TradingAvailable() {
+		t.Error("trading not available on simnet")
+	}
+	refused(mgr, "no startup passphrase", w.GetWalletID(), spend, "", ErrStartupPassphraseRequired)
+	if err := mgr.SetStartupPassphrase(startup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	refused(mgr, "wrong startup passphrase", w.GetWalletID(), spend, "wrong", errors.New(utils.ErrInvalidPassphrase))
+	refused(mgr, "wrong spending passphrase", w.GetWalletID(), "wrong", startup, errors.New(utils.ErrInvalidPassphrase))
+	refused(mgr, "no such wallet", w.GetWalletID()+100, spend, startup, errors.New(utils.ErrNotExist))
+
+	xpub, err := w.(interface {
+		GetExtendedPubKey(int32) (string, error)
+	}).GetExtendedPubKey(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wo, err := mgr.CreateNewDCRWatchOnlyWallet("watch", xpub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(mgr, "watch-only", wo.GetWalletID(), spend, startup, ErrWatchOnly)
+}
+
+// TestTradingAccount checks the trading account's creation: a name another
+// account holds is skipped, an account marked before its passphrase was set
+// gets it at the next try, and a reused account must open with the spending
+// passphrase given.
+func TestTradingAccount(t *testing.T) {
+	const spend = "spending pass"
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := a.(*dcr.Asset)
+	ctx := context.Background()
+	dcrw := w.Internal().DCR
+
+	if _, err := w.CreateNewAccount(tradingAccountName, spend); err != nil {
+		t.Fatal(err)
+	}
+	acct, err := tradingAccount(w, spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := dcrw.AccountName(ctx, acct); name != tradingAccountName+" 2" {
+		t.Errorf("trading account named %q, want %q", name, tradingAccountName+" 2")
+	}
+	if has, _ := dcrw.AccountHasPassphrase(ctx, acct); !has {
+		t.Error("trading account has no passphrase of its own")
+	}
+	if again, err := tradingAccount(w, spend); err != nil || again != acct {
+		t.Errorf("second call: account %d, %v; want %d", again, err, acct)
+	}
+
+	// Marked, with no passphrase of its own yet.
+	bare, err := w.CreateNewAccount("bare", spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetInt32ConfigValueForKey(tradingAccountKey, bare)
+	if got, err := tradingAccount(w, spend); err != nil || got != uint32(bare) {
+		t.Fatalf("marked account: %d, %v; want %d", got, err, bare)
+	}
+	if has, _ := dcrw.AccountHasPassphrase(ctx, uint32(bare)); !has {
+		t.Error("marked account still has no passphrase of its own")
+	}
+
+	// The spending passphrase changed after the account got its own.
+	if err := w.ChangePrivatePassphraseForWallet(spend, "new pass", sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tradingAccount(w, "new pass"); err == nil {
+		t.Error("account with the old passphrase accepted under the new spending passphrase")
+	}
+}

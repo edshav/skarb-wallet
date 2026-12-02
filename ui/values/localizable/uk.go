@@ -911,4 +911,10 @@ const UK = `
 "unminedInfo" = "Розіслано %v"
 "votingServiceProvider" = "Постачальник послуг голосування (VSP)"
 "walletToPurchaseFrom" = "Гаманець для купівлі: %s"
+"tradingNotAvailable" = "Торгівля недоступна в мережі %s."
+"tradingSetUp" = "Торгівлю на цьому компʼютері вже налаштовано."
+"tradingNeedsStartupPassword" = "Для торгівлі потрібен пароль запуску."
+"walletCannotTrade" = "З цього гаманця не можна торгувати:"
+"tradingNoSeedWords" = "у ньому немає збережених слів сід-фрази."
+"tradingWatchOnly" = "він лише для перегляду."
 `
