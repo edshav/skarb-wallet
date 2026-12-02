@@ -203,17 +203,7 @@ func generateMnemonic(wordSeedType WordSeedType) (v string, err error) {
 	}
 
 	if len(entropy) > 0 {
-		if wordSeedType == WordSeed33 {
-			// Generate 33-word seeds from PGWord list
-			return walletseed.EncodeMnemonic(entropy), nil
-		}
-		// Create mnemonic from entropy
-		// Use bip39 to generate 12-word seeds and 24-word seeds
-		mnemonic, err := bip39.NewMnemonic(entropy)
-		if err != nil {
-			return "", err
-		}
-		return mnemonic, nil
+		return entropyWords(entropy, wordSeedType)
 	}
 
 	return "", fmt.Errorf("entropy is empty")
@@ -251,6 +241,35 @@ func DecodeSeedMnemonic(seedMnemonic string, assetType utils.AssetType, seedType
 		err = fmt.Errorf("%v: (%v)", utils.ErrAssetUnknown, assetType)
 	}
 	return
+}
+
+// HexSeedWords returns a hex seed as words of the seed type chosen at its
+// restore, which decode to the same seed as the hex (DecodeSeedMnemonic). It
+// refuses a hex whose words would not number 33 for the PGP word list, or 12
+// or 24 for BIP39, since a stored seed's type is read from its word count.
+func HexSeedWords(hexSeed string, seedType WordSeedType) (string, error) {
+	entropy, err := hex.DecodeString(hexSeed)
+	if err != nil {
+		return "", err
+	}
+	words, err := entropyWords(entropy, seedType)
+	if err != nil {
+		return "", err
+	}
+	n := len(strings.Fields(words))
+	if (seedType == WordSeed33 && n != 33) || (seedType != WordSeed33 && n != 12 && n != 24) {
+		return "", fmt.Errorf("a %d-byte hex has no words of %d-word seed type", len(entropy), seedType)
+	}
+	return words, nil
+}
+
+// entropyWords encodes seed entropy as words: the PGP word list for 33-word
+// seeds, else BIP39.
+func entropyWords(entropy []byte, seedType WordSeedType) (string, error) {
+	if seedType == WordSeed33 {
+		return walletseed.EncodeMnemonic(entropy), nil
+	}
+	return bip39.NewMnemonic(entropy)
 }
 
 func fileExists(filePath string) (bool, error) {

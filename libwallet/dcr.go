@@ -2,6 +2,7 @@ package libwallet
 
 import (
 	"context"
+	"strings"
 
 	"github.com/monetarium/monetarium-wallet/errors"
 
@@ -78,6 +79,14 @@ func (mgr *AssetsManager) RestoreDCRWallet(walletName, seedMnemonic, privatePass
 	}
 	if len(useLegacyHDCoinType) > 0 {
 		pass.UseLegacyHDCoinType = useLegacyHDCoinType[0]
+	}
+	// A hex seed is stored as words of the chosen type, which the DEX app
+	// seed reads from the word count (DEXAppSeed). A hex with no such words
+	// is stored as it is; DEXAppSeed finds its type by the xpub match.
+	if words := strings.Fields(seedMnemonic); len(words) == 1 {
+		if w, err := sharedW.HexSeedWords(words[0], wordSeedType); err == nil {
+			seedMnemonic = w
+		}
 	}
 	wallet, err := dcr.RestoreWallet(seedMnemonic, pass, mgr.params)
 	if err != nil {
