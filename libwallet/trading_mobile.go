@@ -15,3 +15,9 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 }
 
 func (mgr *AssetsManager) stopDEX() {}
+
+func (mgr *AssetsManager) StartTrading(startupPass string, stage func(string)) error { return nil }
+
+func (mgr *AssetsManager) guardStartupChange(oldPass, newPass string, newType int32) (func(), error) {
+	return func() {}, nil
+}

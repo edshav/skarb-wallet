@@ -32,8 +32,8 @@ type CreatePasswordModal struct {
 	// isLoading is written by the positive-button goroutine (setLoading(false)
 	// on failure) and read by Handle/Layout on the UI thread every frame —
 	// atomic, per CLAUDE.md §3. serverError is likewise written via SetError
-	// from positiveButtonClicked callbacks running on that goroutine, so its
-	// access is guarded by errMu.
+	// from positiveButtonClicked callbacks running on that goroutine, so it
+	// and description are guarded by errMu.
 	isLoading              atomic.Bool
 	isCancelable           bool
 	walletNameEnabled      bool
@@ -174,8 +174,11 @@ func (cm *CreatePasswordModal) SetCancelable(min bool) *CreatePasswordModal {
 	return cm
 }
 
+// SetDescription sets the line under the title; safe from any goroutine.
 func (cm *CreatePasswordModal) SetDescription(description string) *CreatePasswordModal {
+	cm.errMu.Lock()
 	cm.description = description
+	cm.errMu.Unlock()
 	return cm
 }
 
@@ -231,7 +234,7 @@ func (cm *CreatePasswordModal) Handle(gtx C) {
 		cm.confirmPasswordEditor.SetError("")
 	}
 
-	if cm.btnPositive.Clicked(gtx) || isSubmit {
+	if (cm.btnPositive.Clicked(gtx) || isSubmit) && !cm.isLoading.Load() {
 		if cm.walletNameEnabled {
 			if !utils.EditorsNotEmpty(cm.walletName.Editor) {
 				cm.walletName.SetError(values.String(values.StrEnterWalletName))
@@ -403,7 +406,10 @@ func (cm *CreatePasswordModal) titleLayout() layout.Widget {
 
 func (cm *CreatePasswordModal) descriptionLayout() layout.Widget {
 	return func(gtx C) D {
-		desc := cm.Theme.Label(values.TextSizeTransform(cm.IsMobileView(), values.TextSize16), cm.description)
+		cm.errMu.Lock()
+		description := cm.description
+		cm.errMu.Unlock()
+		desc := cm.Theme.Label(values.TextSizeTransform(cm.IsMobileView(), values.TextSize16), description)
 		return layout.Inset{Bottom: values.MarginPadding5}.Layout(gtx, desc.Layout)
 	}
 }
@@ -426,7 +432,10 @@ func (cm *CreatePasswordModal) LayoutComponents() []layout.Widget {
 		w = append(w, cm.titleLayout())
 	}
 
-	if cm.description != "" {
+	cm.errMu.Lock()
+	hasDescription := cm.description != ""
+	cm.errMu.Unlock()
+	if hasDescription {
 		w = append(w, cm.descriptionLayout())
 	}
 

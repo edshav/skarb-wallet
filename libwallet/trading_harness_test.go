@@ -13,12 +13,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"decred.org/dcrdex/client/asset/btc"
+	"decred.org/dcrdex/client/asset/ltc"
 	"decred.org/dcrdex/client/asset/mon"
 	"decred.org/dcrdex/client/core"
+	"decred.org/dcrdex/dex"
 	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
 	"github.com/monetarium/monetarium-node/txscript/stdaddr"
 
@@ -378,5 +381,125 @@ func TestRefusedTurnOnLeavesNoBinding(t *testing.T) {
 	}
 	if _, err := b.Internal().DCR.KnownAddress(ctx, decoded); err == nil {
 		t.Errorf("core's VAR address %s belongs to the refused wallet", addr)
+	}
+}
+
+// TestLoginAtStart is the start with trading on: with an order placed and the
+// startup passphrase changed, Skarb restarted. StartTrading, run before the
+// wallet syncs as at a real start, logs in to the DEX with the new startup
+// passphrase, reporting its stages, and unlocks each wallet core holds; core's
+// VAR wallet is over the reopened trading wallet. The order's status is not
+// checked: the server may revoke it while the restart keeps Skarb away. The restart is
+// in-process, so the hand-over is checked by a deposit address, not assumed.
+func TestLoginAtStart(t *testing.T) {
+	const newStartup = "new startup pass"
+	dir := t.TempDir()
+	open := func() *AssetsManager {
+		mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mgr
+	}
+	mgr := open()
+	if err := mgr.SetStartupPassphrase(hStartup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	w := newSyncedWallet(t, mgr, "w")
+	if err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup); err != nil {
+		t.Fatal(err)
+	}
+	h := &tradingHarness{mgr: mgr, w: w, core: mgr.dex.core}
+	h.acct = uint32(w.ReadInt32ConfigValueForKey(tradingAccountKey, -1))
+	for _, id := range []uint32{mon.BipID, btc.BipID} {
+		waitFor(t, fmt.Sprintf("DEX %d wallet sync", id), 2*time.Minute, func() bool {
+			s := h.core.WalletState(id)
+			return s != nil && s.Synced
+		})
+	}
+	host := vardexHosts[utils.Simulation]
+	xc, err := h.core.GetDEXConfig(host, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ba := xc.BondAssets["var"]
+	h.fund(t, float64(ba.Amt)/1e8+0.01, 0)
+	assetID := uint32(mon.BipID)
+	if _, err := h.core.PostBond(&core.PostBondForm{Addr: host, AppPass: []byte(hStartup), Asset: &assetID, Bond: ba.Amt}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the server to hold the bond", 3*time.Minute, func() bool {
+		x, err := h.core.Exchange(host)
+		if err == nil && x.Auth.LiveStrength >= 1 {
+			return true
+		}
+		mineVAR(t, 1)
+		time.Sleep(2 * time.Second)
+		return false
+	})
+	h.fund(t, 2.5, 0)
+	o, err := h.core.Trade([]byte(hStartup), &core.TradeForm{
+		Host: host, IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: 1_000_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ChangeStartupPassphrase(hStartup, newStartup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Shutdown()
+
+	// The restart.
+	mgr = open()
+	t.Cleanup(mgr.Shutdown)
+	if err := mgr.OpenWallets(newStartup); err != nil {
+		t.Fatal(err)
+	}
+	var stagesMu sync.Mutex
+	var stages []string
+	err = mgr.StartTrading(newStartup, func(s string) {
+		stagesMu.Lock()
+		stages = append(stages, s)
+		stagesMu.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	stagesMu.Lock()
+	got := strings.Join(stages, ",")
+	stagesMu.Unlock()
+	if !strings.HasPrefix(got, TradingStageLogin+","+TradingStageCredentials) {
+		t.Errorf("login stages %q", got)
+	}
+	c := mgr.dex.core
+	t.Cleanup(func() { c.Cancel(o.ID) })
+	// Login itself unlocks the wallets an active order needs (VAR, BTC) and
+	// the bond asset's with a target tier set (VAR); LTC, which neither
+	// needs, is the one only StartTrading unlocks.
+	for _, id := range []uint32{mon.BipID, btc.BipID, ltc.BipID} {
+		if s := c.WalletState(id); s == nil || !s.Open {
+			t.Errorf("DEX %s wallet not unlocked after the start: %+v", dex.BipIDSymbol(id), s)
+		}
+	}
+
+	w = mgr.WalletWithID(w.GetWalletID()).(*dcr.Asset)
+	w.SaveUserConfigValue(sharedW.SpvPersistentPeerAddressesConfigKey, "127.0.0.1:19660;127.0.0.1:19670")
+	if err := w.SpvSync(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "DEX VAR wallet sync after the start", 2*time.Minute, func() bool {
+		s := c.WalletState(mon.BipID)
+		return s != nil && s.Synced
+	})
+	addr, err := c.NewDepositAddress(mon.BipID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := stdaddr.DecodeAddress(addr, utils.DCRSimnetParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Internal().DCR.KnownAddress(context.Background(), decoded); err != nil {
+		t.Errorf("core's VAR address %s is not the reopened trading wallet's: %v", addr, err)
 	}
 }

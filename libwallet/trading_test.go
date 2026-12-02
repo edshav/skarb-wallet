@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"decred.org/dcrdex/client/core"
+
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
 	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
 	"github.com/monetarium/skarb-wallet/libwallet/utils"
@@ -145,5 +147,102 @@ func TestTradingAccount(t *testing.T) {
 	}
 	if _, err := tradingAccount(w, "new pass"); err == nil {
 		t.Error("account with the old passphrase accepted under the new spending passphrase")
+	}
+}
+
+// TestStartTradingOff checks a start with trading off: no DEX client, no DEX
+// data.
+func TestStartTradingOff(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	if err := mgr.StartTrading("any", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mgr.dexDir()); !os.IsNotExist(err) {
+		t.Errorf("DEX data at %s (%v)", mgr.dexDir(), err)
+	}
+	if mgr.dex.core != nil {
+		t.Error("core running with trading off")
+	}
+}
+
+// TestStartupPassphraseGuards checks the startup passphrase while it is the
+// DEX client's password: removing it and switching to a PIN are refused, and
+// a change changes the DEX client's password too, and repeating a change cut
+// short repairs it. Without DEX data, removal goes ahead as before.
+func TestStartupPassphraseGuards(t *testing.T) {
+	const old, next = "startup pass", "new startup pass"
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	if err := mgr.SetStartupPassphrase(old, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RemoveStartupPassphrase(old); err != nil {
+		t.Fatalf("removal with no DEX data: %v", err)
+	}
+	if err := mgr.SetStartupPassphrase(old, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+
+	// Core initialized, as by a turn-on, then stopped: the guards start it.
+	c, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.InitializeClient([]byte(old), nil); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+
+	if err := mgr.RemoveStartupPassphrase(old); !errors.Is(err, ErrStartupPassphraseInUse) {
+		t.Errorf("removal: %v, want %v", err, ErrStartupPassphraseInUse)
+	}
+	if err := mgr.ChangeStartupPassphrase(old, "1234", sharedW.PassphraseTypePin); !errors.Is(err, ErrStartupPIN) {
+		t.Errorf("switch to a PIN: %v, want %v", err, ErrStartupPIN)
+	}
+	if err := mgr.VerifyStartupPassphrase(old); err != nil {
+		t.Errorf("refused changes changed the startup passphrase: %v", err)
+	}
+
+	if err := mgr.ChangeStartupPassphrase(old, next, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.VerifyStartupPassphrase(next); err != nil {
+		t.Errorf("new startup passphrase: %v", err)
+	}
+	_, err = mgr.withDEX(func(c *core.Core) error {
+		if err := c.Login([]byte(old)); err == nil {
+			t.Error("DEX client still takes the old password")
+		}
+		return c.Login([]byte(next))
+	})
+	if err != nil {
+		t.Errorf("DEX login with the new password: %v", err)
+	}
+
+	// A change cut short after the DEX client took the new password, before
+	// Skarb stored it: repeating it in Settings repairs the split.
+	const third = "third startup pass"
+	if _, err := mgr.withDEX(func(c *core.Core) error {
+		return c.ChangeAppPass([]byte(next), []byte(third))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ChangeStartupPassphrase(next, third, sharedW.PassphraseTypePass); err != nil {
+		t.Fatalf("repeating a change cut short: %v", err)
+	}
+	if err := mgr.VerifyStartupPassphrase(third); err != nil {
+		t.Errorf("startup passphrase after the repair: %v", err)
+	}
+	if _, err := mgr.withDEX(func(c *core.Core) error { return c.Login([]byte(third)) }); err != nil {
+		t.Errorf("DEX login after the repair: %v", err)
 	}
 }

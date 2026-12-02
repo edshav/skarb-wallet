@@ -265,7 +265,7 @@ func (sp *startPage) unlock() {
 		SetCancelable(false).
 		SetPositiveButtonText(values.String(values.StrUnlock)).
 		SetPositiveButtonCallback(func(_, password string, m *modal.CreatePasswordModal) bool {
-			err := sp.openWalletsAndDisplayHomePage(password)
+			err := sp.openWalletsAndDisplayHomePage(password, m)
 			if err != nil {
 				m.SetError(err.Error())
 				return false
@@ -277,7 +277,10 @@ func (sp *startPage) unlock() {
 	sp.ParentWindow().ShowModal(startupPasswordModal)
 }
 
-func (sp *startPage) openWalletsAndDisplayHomePage(password string) error {
+// openWalletsAndDisplayHomePage opens the wallets, starts trading if it is on,
+// and shows the wallet pages; m, if not nil, is the startup password prompt,
+// which shows the DEX login stage.
+func (sp *startPage) openWalletsAndDisplayHomePage(password string, m *modal.CreatePasswordModal) error {
 	err := sp.AssetsManager.OpenWallets(password)
 	if err != nil {
 		log.Errorf("Error opening wallet: %v", err)
@@ -286,6 +289,62 @@ func (sp *startPage) openWalletsAndDisplayHomePage(password string) error {
 		}
 		return err
 	}
+	// With trading on, the wallet pages wait for the DEX login.
+	var stage func(string)
+	if m != nil {
+		stage = func(s string) { m.SetDescription(tradingStageText(s)) }
+	}
+	if err := sp.AssetsManager.StartTrading(password, stage); err != nil {
+		sp.showTradingFailed(password, err)
+		return nil
+	}
+	sp.displayHomePage()
+	return nil
+}
+
+// tradingStageText is the text for a DEX login stage at start.
+func tradingStageText(stage string) string {
+	key := map[string]string{
+		libwallet.TradingStageCredentials: values.StrTradingStageCredentials,
+		libwallet.TradingStageWallets:     values.StrTradingStageWallets,
+		libwallet.TradingStageSwaps:       values.StrTradingStageSwaps,
+		libwallet.TradingStageServer:      values.StrTradingStageServer,
+	}[stage]
+	if key == "" {
+		return values.String(values.StrLoggingInToVARDEX)
+	}
+	return values.String(values.StrLoggingInToVARDEX) + ": " + values.String(key)
+}
+
+// showTradingFailed shows why the DEX login at start failed, with a retry
+// and a way into the wallets with trading stopped for this session.
+func (sp *startPage) showTradingFailed(password string, err error) {
+	log.Errorf("Error starting trading: %v", err)
+	failed := modal.NewCustomModal(sp.Load).
+		Body(values.StringF(values.StrTradingCouldNotStart, values.TranslateErr(err.Error()))).
+		SetCancelable(false).
+		SetNegativeButtonText(values.String(values.StrContinueWithoutTrading)).
+		SetNegativeButtonCallback(func() {
+			sp.displayHomePage()
+			sp.ParentWindow().ShowModal(modal.NewCustomModal(sp.Load).
+				Body(values.String(values.StrTradingNotRunning)).
+				SetPositiveButtonText(values.String(values.StrOk)))
+		}).
+		SetPositiveButtonText(values.String(values.StrRetry)).
+		SetPositiveButtonCallback(func(_ bool, _ *modal.InfoModal) bool {
+			if err := sp.AssetsManager.StartTrading(password, nil); err != nil {
+				sp.showTradingFailed(password, err)
+				return true
+			}
+			sp.displayHomePage()
+			return true
+		})
+	sp.ParentWindow().ShowModal(failed)
+}
+
+// displayHomePage shows the wallet pages, after a warning on low memory when
+// the wallets need a migration.
+func (sp *startPage) displayHomePage() {
 	numberOfRAM, err := utils.GetNumberOfRAM()
 	if err != nil {
 		log.Errorf("Error getting number of ram: %v", err)
@@ -295,7 +354,6 @@ func (sp *startPage) openWalletsAndDisplayHomePage(password string) error {
 	} else {
 		sp.ParentNavigator().ClearStackAndDisplay(root.NewHomePage(sp.Load))
 	}
-	return nil
 }
 
 // HandleUserInteractions is called just before Layout() to determine
@@ -912,7 +970,7 @@ func (sp *startPage) checkStartupSecurityAndStartApp() {
 	} else {
 		sp.loading = true
 		go func() {
-			if err := sp.openWalletsAndDisplayHomePage(""); err != nil {
+			if err := sp.openWalletsAndDisplayHomePage("", nil); err != nil {
 				sp.openErr.Store(err.Error())
 				sp.pendingOpenErr.Store(true)
 				sp.ParentWindow().Reload()

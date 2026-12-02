@@ -95,7 +95,9 @@ func (mgr *AssetsManager) VerifyStartupPassphrase(startupPassphrase string) erro
 	return nil
 }
 
-// ChangeStartupPassphrase changes the startup passphrase for the wallet.
+// ChangeStartupPassphrase changes the startup passphrase for the wallet. With
+// trading on it is also the DEX client's password, changed first and reverted
+// if Skarb then fails to store the new one.
 func (mgr *AssetsManager) ChangeStartupPassphrase(oldPassphrase, newPassphrase string, passphraseType int32) error {
 	if len(newPassphrase) == 0 {
 		return mgr.RemoveStartupPassphrase(oldPassphrase)
@@ -111,16 +113,42 @@ func (mgr *AssetsManager) ChangeStartupPassphrase(oldPassphrase, newPassphrase s
 		return err
 	}
 
-	mgr.SaveAppConfigValue(walletStartupPassphraseField, startupPassphraseHash)
+	undo, err := mgr.guardStartupChange(oldPassphrase, newPassphrase, passphraseType)
+	if err != nil {
+		return err
+	}
+	var oldHash []byte
+	mgr.ReadAppConfigValue(walletStartupPassphraseField, &oldHash)
+	if err := mgr.params.DB.Set(appConfigBucketName, walletStartupPassphraseField, startupPassphraseHash); err != nil {
+		undo()
+		return err
+	}
+	if err := mgr.params.DB.Set(appConfigBucketName, sharedW.StartupSecurityTypeConfigKey, passphraseType); err != nil {
+		// Back to the old passphrase: Skarb's hash, then the DEX's. If the
+		// hash stays new, so does the DEX's password, and the new one works.
+		var rerr error
+		if oldHash != nil {
+			rerr = mgr.params.DB.Set(appConfigBucketName, walletStartupPassphraseField, oldHash)
+		} else {
+			rerr = mgr.params.DB.Delete(appConfigBucketName, walletStartupPassphraseField)
+		}
+		if rerr == nil {
+			undo()
+		}
+		return err
+	}
 	mgr.SaveAppConfigValue(sharedW.IsStartupSecuritySetConfigKey, true)
-	mgr.SaveAppConfigValue(sharedW.StartupSecurityTypeConfigKey, passphraseType)
 	return nil
 }
 
-// RemoveStartupPassphrase removes the startup passphrase for the wallet.
+// RemoveStartupPassphrase removes the startup passphrase for the wallet. It
+// is refused while the DEX client uses it as its password.
 func (mgr *AssetsManager) RemoveStartupPassphrase(oldPassphrase string) error {
 	err := mgr.VerifyStartupPassphrase(oldPassphrase)
 	if err != nil {
+		return err
+	}
+	if _, err := mgr.guardStartupChange(oldPassphrase, "", 0); err != nil {
 		return err
 	}
 
