@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -788,7 +789,7 @@ func TestTradingAccountSends(t *testing.T) {
 
 // TestTradingAccountSKA: 1000 SKA1 in the trading account, which read as VAR
 // would be 1000 VAR, far over what the test funds. Core's VAR balance leaves
-// it out and its history reads no SKA1 amount as VAR; an order over the
+// it out and its history lists no SKA1 transaction; an order over the
 // account's VAR is refused for funds, and a smaller one is funded from VAR
 // outputs; Skarb's own VAR and SKA1 sends from the account each stay in their
 // coin.
@@ -822,17 +823,37 @@ func TestTradingAccountSKA(t *testing.T) {
 	if total := bal.Available + bal.Locked + bal.Immature; total >= tooMuch {
 		t.Errorf("core's VAR balance %d counts the SKA1", total)
 	}
-	hist, err := h.core.TxHistory(mon.BipID, 0, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Core lists the SKA1 receipt in its VAR history, as a receive of 0 VAR;
-	// what matters here is that no amount reads the SKA1 as VAR.
-	for _, tx := range hist {
-		if tx.Amount >= tooMuch {
-			t.Errorf("core's VAR history reads the SKA1 as VAR: %+v", tx)
+	// noSKAInHistory pays the account VAR after the SKA1 transactions and
+	// waits for core's VAR history to list it, so core's scan has passed
+	// them, then checks it lists none of them.
+	noSKAInHistory := func(skaTxids ...string) {
+		t.Helper()
+		control, _, _ := strings.Cut(h.fund(t, 0.1, 0), ":")
+		var listed []string
+		waitFor(t, "core's VAR history to list a later VAR payment", 2*time.Minute, func() bool {
+			hist, err := h.core.TxHistory(mon.BipID, 0, nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed = listed[:0]
+			seen := false
+			for _, tx := range hist {
+				seen = seen || tx.ID == control
+				if slices.Contains(skaTxids, tx.ID) || tx.Amount >= tooMuch {
+					listed = append(listed, fmt.Sprintf("%+v", tx))
+				}
+			}
+			if !seen {
+				mineVAR(t, 1)
+				time.Sleep(2 * time.Second)
+			}
+			return seen
+		})
+		for _, tx := range listed {
+			t.Errorf("core's VAR history lists an SKA1 transaction: %s", tx)
 		}
 	}
+	noSKAInHistory(skaTx)
 
 	// coinTypes are the coin types of a transaction's inputs and outputs.
 	coinTypes := func(txid string) map[cointype.CoinType]bool {
@@ -912,6 +933,7 @@ func TestTradingAccountSKA(t *testing.T) {
 	if cts := coinTypes(skaSend); len(cts) != 1 || !cts[cointype.CoinType(1)] {
 		t.Errorf("SKA1 send: coin types %v", cts)
 	}
+	noSKAInHistory(skaTx, skaSend)
 }
 
 // dexServer stops or starts the dcrdex harness's server, in its tmux window;
