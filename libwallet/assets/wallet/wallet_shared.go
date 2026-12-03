@@ -1,6 +1,7 @@
 package wallet
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -730,7 +731,9 @@ func (wallet *Wallet) ChangePrivatePassphraseForWallet(oldPrivatePassphrase, new
 		}
 	}
 
-	err := wallet.changePrivatePassphrase(oldPassphrase, newPassphrase)
+	// changePrivatePassphrase zeroes what it is given: the copies keep the
+	// passphrases for the undo below.
+	err := wallet.changePrivatePassphrase(bytes.Clone(oldPassphrase), bytes.Clone(newPassphrase))
 	if err != nil {
 		return utils.TranslateError(err)
 	}
