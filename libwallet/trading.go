@@ -261,6 +261,9 @@ func (mgr *AssetsManager) StartTrading(startupPass string, stage func(string)) (
 			continue
 		}
 		if err := c.OpenWallet(assetID, appPW); err != nil {
+			if assetID == mon.BipID && errors.Is(err, werrors.Passphrase) {
+				err = fmt.Errorf("%w: %w", ErrTradingPasswordMismatch, err)
+			}
 			return fmt.Errorf("unlocking the DEX's %s wallet: %w", dex.BipIDSymbol(assetID), err)
 		}
 	}

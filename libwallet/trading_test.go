@@ -391,6 +391,85 @@ func TestTradingWalletPassphraseChange(t *testing.T) {
 	}
 }
 
+// TestStartTradingPasswordMismatch checks a start after a crash in a spending
+// passphrase change, with the wallet and the trading account on the new
+// passphrase and the DEX's stored password on the old: it fails as a mismatch,
+// a wrong startup passphrase does not, and another change repairs it.
+func TestStartTradingPasswordMismatch(t *testing.T) {
+	const spend, spend2, spend3, startup = "spending pass", "new pass", "third pass", "startup pass"
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := a.(*dcr.Asset)
+	dcrw := w.Internal().DCR
+	acct, err := tradingAccount(w, spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mon.SetHostWallet(dcrw, hostSyncer{dcrw}, acct)
+	c, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	appPW := []byte(startup)
+	if _, err := c.InitializeClient(appPW, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Login(appPW); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CreateWallet(appPW, []byte(spend), &core.WalletForm{AssetID: mon.BipID, Type: mon.WalletTypeHost, Config: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	// Another VAR unlock failure is not a mismatch: the VAR wallet disabled.
+	if err := c.ToggleWalletStatus(mon.BipID, true); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	if err := mgr.StartTrading(startup, nil); err == nil || errors.Is(err, ErrTradingPasswordMismatch) {
+		t.Errorf("start with the VAR wallet disabled: %v, want another error", err)
+	}
+	if c, err = mgr.startDEX(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ToggleWalletStatus(mon.BipID, false); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	dcrw.LockAccount(context.Background(), acct)
+
+	// The crash: the wallet and the account changed, the DEX's step not run.
+	if err := w.ChangePrivatePassphraseForWallet(spend, spend2, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setAccountPassphrase(w, acct, spend, spend2); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mgr.StartTrading("wrong startup pass", nil); err == nil || errors.Is(err, ErrTradingPasswordMismatch) {
+		t.Errorf("start with a wrong startup passphrase: %v, want another error", err)
+	}
+	if err := mgr.StartTrading(startup, nil); !errors.Is(err, ErrTradingPasswordMismatch) {
+		t.Fatalf("start after the crash: %v, want %v", err, ErrTradingPasswordMismatch)
+	}
+	if err := mgr.ChangeSpendingPassphrase(w.GetWalletID(), spend2, spend3, startup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatalf("repairing change: %v", err)
+	}
+	if err := mgr.StartTrading(startup, nil); err != nil {
+		t.Fatalf("start after the repairing change: %v", err)
+	}
+}
+
 // TestStartTradingOff checks a start with trading off: no DEX client, no DEX
 // data.
 func TestStartTradingOff(t *testing.T) {

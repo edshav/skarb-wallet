@@ -1213,6 +1213,7 @@ const (
 	StrTradingNoBondReserve         = "tradingNoBondReserve"
 	StrTradingNoServer              = "tradingNoServer"
 	StrTradingSpendingPassReason    = "tradingSpendingPassReason"
+	StrTradingPasswordMismatch      = "tradingPasswordMismatch"
 	StrTradingSendOver              = "tradingSendOver"
 	StrTradingWalletUnusable        = "tradingWalletUnusable"
 	StrStartupPasswordInUse         = "startupPasswordInUse"

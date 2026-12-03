@@ -2,6 +2,7 @@ package page
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path"
 	"strings"
@@ -321,7 +322,7 @@ func tradingStageText(stage string) string {
 func (sp *startPage) showTradingFailed(password string, err error) {
 	log.Errorf("Error starting trading: %v", err)
 	failed := modal.NewCustomModal(sp.Load).
-		Body(values.StringF(values.StrTradingCouldNotStart, values.TranslateErr(err.Error()))).
+		Body(tradingFailedText(err)).
 		SetCancelable(false).
 		SetNegativeButtonText(values.String(values.StrContinueWithoutTrading)).
 		SetNegativeButtonCallback(func() {
@@ -340,6 +341,16 @@ func (sp *startPage) showTradingFailed(password string, err error) {
 			return true
 		})
 	sp.ParentWindow().ShowModal(failed)
+}
+
+// tradingFailedText is the start-time trading failure's text, with the way out
+// when the DEX's VAR wallet password no longer matches the trading account.
+func tradingFailedText(err error) string {
+	text := values.StringF(values.StrTradingCouldNotStart, values.TranslateErr(err.Error()))
+	if errors.Is(err, libwallet.ErrTradingPasswordMismatch) {
+		text += " " + values.String(values.StrTradingPasswordMismatch)
+	}
+	return text
 }
 
 // displayHomePage shows the wallet pages, after a warning on low memory when
