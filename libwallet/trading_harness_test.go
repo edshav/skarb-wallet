@@ -647,9 +647,14 @@ func (h *tradingHarness) settle(t *testing.T) {
 }
 
 // send sends atoms of VAR from the trading account to the alpha wallet, with
-// utxos picked or, if nil, Skarb's own selection.
+// utxos picked or, if nil, Skarb's own selection. Its own selection takes
+// only coins 2 blocks deep, so send settles first; picked coins are the
+// caller's, and settling would mine what spends them.
 func (h *tradingHarness) send(t *testing.T, atoms int64, utxos []*sharedW.UnspentOutput) (string, error) {
 	t.Helper()
+	if utxos == nil {
+		h.settle(t)
+	}
 	if err := h.w.NewUnsignedTx(int32(h.acct), utxos); err != nil {
 		t.Fatal(err)
 	}
@@ -1172,7 +1177,6 @@ func TestSwapsAfterSend(t *testing.T) {
 	// it, which locks the account core holds unlocked (Trade unlocks it).
 	sendAndRelock := func() {
 		t.Helper()
-		h.settle(t) // a confirmed coin to send: orders take the others
 		if _, err := h.send(t, 10_000_000, nil); err != nil {
 			t.Fatalf("send: %v", err)
 		}
