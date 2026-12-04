@@ -519,7 +519,7 @@ func (pg *SettingsPage) deleteWalletModal() {
 
 			if pg.wallet.IsWatchingOnlyWallet() {
 				// no password is required for watching only wallets.
-				err := pg.AssetsManager.DeleteWallet(pg.wallet.GetWalletID(), "")
+				err := pg.AssetsManager.DeleteWallet(pg.wallet.GetWalletID(), "", "")
 				if err != nil {
 					m.SetError(err.Error())
 				} else {
@@ -533,7 +533,7 @@ func (pg *SettingsPage) deleteWalletModal() {
 				EnableConfirmPassword(false).
 				Title(values.String(values.StrConfirmToRemove)).
 				SetPositiveButtonCallback(func(_, password string, pm *modal.CreatePasswordModal) bool {
-					err := pg.AssetsManager.DeleteWallet(pg.wallet.GetWalletID(), password)
+					err := pg.AssetsManager.DeleteWallet(pg.wallet.GetWalletID(), password, "")
 					if err != nil {
 						pm.SetError(err.Error())
 						return false

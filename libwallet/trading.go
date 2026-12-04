@@ -255,8 +255,21 @@ func (mgr *AssetsManager) StartTrading(startupPass string, stage func(string)) (
 	if err := loginReporting(c, appPW, stage); err != nil {
 		return fmt.Errorf("logging in to the DEX client: %w", err)
 	}
-	// Login unlocks only the wallets its active orders need and, with a
-	// target tier set, the bond asset's; a refund needs its own unlocked.
+	if err := openDEXWallets(c, appPW); err != nil {
+		return err
+	}
+	if x, xerr := c.Exchange(vardexHosts[mgr.NetType()]); xerr == nil {
+		if werr := createNativeWallets(c, appPW, x.Assets); werr != nil {
+			log.Errorf("Finishing the DEX's wallets: %v", werr)
+		}
+	}
+	return nil
+}
+
+// openDEXWallets unlocks core's wallets after a login. Login unlocks only the
+// wallets its active orders need and, with a target tier set, the bond
+// asset's; a refund needs its own unlocked.
+func openDEXWallets(c *core.Core, appPW []byte) error {
 	for _, assetID := range append([]uint32{mon.BipID}, nativeWallets...) {
 		if c.WalletState(assetID) == nil {
 			continue
@@ -266,11 +279,6 @@ func (mgr *AssetsManager) StartTrading(startupPass string, stage func(string)) (
 				err = fmt.Errorf("%w: %w", ErrTradingPasswordMismatch, err)
 			}
 			return fmt.Errorf("unlocking the DEX's %s wallet: %w", dex.BipIDSymbol(assetID), err)
-		}
-	}
-	if x, xerr := c.Exchange(vardexHosts[mgr.NetType()]); xerr == nil {
-		if werr := createNativeWallets(c, appPW, x.Assets); werr != nil {
-			log.Errorf("Finishing the DEX's wallets: %v", werr)
 		}
 	}
 	return nil

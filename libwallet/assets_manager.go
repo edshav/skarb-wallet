@@ -402,13 +402,18 @@ func (mgr *AssetsManager) AllWallets() []sharedW.Asset {
 	return mgr.AllDCRWallets()
 }
 
-// DeleteWallet deletes a wallet from the assets manager.
-func (mgr *AssetsManager) DeleteWallet(walletID int, privPass string) error {
+// DeleteWallet deletes a wallet from the assets manager. The trading wallet
+// takes the startup passphrase too: its delete resets the trading data first,
+// and is refused as ResetTrading is.
+func (mgr *AssetsManager) DeleteWallet(walletID int, privPass, startupPass string) error {
 	wallet := mgr.WalletWithID(walletID)
 	if wallet == nil {
 		return nil
 	}
 
+	if err := mgr.resetForDelete(walletID, privPass, startupPass); err != nil {
+		return err
+	}
 	if err := wallet.DeleteWallet(privPass); err != nil {
 		return err
 	}

@@ -26,6 +26,7 @@ import (
 	"decred.org/dcrdex/client/asset/btc"
 	"decred.org/dcrdex/client/asset/ltc"
 	"decred.org/dcrdex/client/asset/mon"
+	"decred.org/dcrdex/client/comms"
 	"decred.org/dcrdex/client/core"
 	"decred.org/dcrdex/dex"
 	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
@@ -1439,5 +1440,203 @@ func TestSendAllThenRenewal(t *testing.T) {
 		case <-deadline:
 			t.Fatal("no renewal bond within 10 minutes")
 		}
+	}
+}
+
+// blocked runs the reset's check and returns its refusal, failing the test on
+// any other outcome.
+func (h *tradingHarness) blocked(t *testing.T, what string) *TradingResetBlockedError {
+	t.Helper()
+	_, err := h.mgr.CheckTradingReset(hStartup)
+	var b *TradingResetBlockedError
+	if !errors.As(err, &b) {
+		t.Fatalf("%s: check %v, want a refusal", what, err)
+	}
+	return b
+}
+
+// coreBTC waits for core's BTC balance, available, immature and locked
+// together, to reach atoms.
+func (h *tradingHarness) coreBTC(t *testing.T, what string, ok func(uint64) bool) {
+	t.Helper()
+	waitFor(t, what, time.Minute, func() bool {
+		bal, err := h.core.AssetBalance(btc.BipID)
+		return err == nil && ok(bal.Available+bal.Immature+bal.Locked)
+	})
+}
+
+// ltcSynced waits for core's LTC wallet, if the server lists LTC, to sync:
+// until then a reset gives the wait line.
+func (h *tradingHarness) ltcSynced(t *testing.T) {
+	t.Helper()
+	waitFor(t, "core's LTC wallet synced", 2*time.Minute, func() bool {
+		s := h.core.WalletState(ltc.BipID)
+		return s == nil || s.Synced
+	})
+}
+
+// TestResetBlockers: the reset of the trading data, and so the trading
+// wallet's delete, is refused while core holds a BTC balance it can send, an
+// order or a match, or a VAR bond, posted and not yet stored by the server or
+// held by it; with the server out of reach, the refusal adds disabling the
+// account. A BTC balance too small to send is only named for the confirm.
+func TestResetBlockers(t *testing.T) {
+	r := &swapRig{t: t, h: newTradingHarness(t)}
+	h := r.h
+	host := vardexHosts[utils.Simulation]
+	// An unsynced native wallet gives the wait line; LTC is not waited for
+	// by the harness's setup.
+	if _, err := h.mgr.CheckTradingReset(hStartup); err != nil && !errors.Is(err, ErrTradingTurningOn) {
+		t.Fatalf("check before the native wallets synced: %v", err)
+	}
+	h.ltcSynced(t)
+	if dust, err := h.mgr.CheckTradingReset(hStartup); err != nil || dust != nil {
+		t.Fatalf("check with nothing held: %v, %v", dust, err)
+	}
+
+	// BTC: a remainder too small to send, then a balance core can send.
+	btcAddr, err := h.core.NewDepositAddress(btc.BipID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	btcCtl(t, "alpha", "sendtoaddress", btcAddr, "0.000003")
+	btcCtl(t, "mine-alpha", "1")
+	h.coreBTC(t, "the dust in core's BTC wallet", func(a uint64) bool { return a == 300 })
+	dust, err := h.mgr.CheckTradingReset(hStartup)
+	if err != nil || len(dust) != 1 || dust[0].Symbol != "BTC" || dust[0].Atoms != 300 {
+		t.Fatalf("check with 300 sats: %v, %v; want them as dust", dust, err)
+	}
+	btcCtl(t, "alpha", "sendtoaddress", btcAddr, "0.1")
+	btcCtl(t, "mine-alpha", "1")
+	h.coreBTC(t, "0.1 BTC in core's BTC wallet", func(a uint64) bool { return a > 300 })
+	const btcHeld uint64 = 1e7 + 300 // 0.1 BTC and the 300 sats
+	if b := h.blocked(t, "BTC balance"); len(b.Balances) != 1 || b.Balances[0].Symbol != "BTC" || b.Balances[0].Atoms != btcHeld || b.Match || b.Booked || len(b.Bonds) > 0 {
+		t.Errorf("BTC balance: %+v, want the BTC balance of %d alone", b, btcHeld)
+	}
+	if err := h.mgr.ResetTrading(hStartup); err == nil {
+		t.Fatal("reset with a BTC balance passed")
+	}
+	var blocked *TradingResetBlockedError
+	if err := h.mgr.DeleteWallet(h.w.GetWalletID(), hSpend, hStartup); !errors.As(err, &blocked) || h.mgr.WalletWithID(h.w.GetWalletID()) == nil || h.mgr.TradingWalletID() != h.w.GetWalletID() {
+		t.Fatalf("delete of the trading wallet with a BTC balance: %v, want it refused and the wallet kept", err)
+	}
+	// Sent out, so each refusal below has its blocker alone.
+	if _, err := h.core.Send([]byte(hStartup), btc.BipID, btcHeld, strings.TrimSpace(btcCtl(t, "alpha", "getnewaddress")), true); err != nil {
+		t.Fatal(err)
+	}
+	btcCtl(t, "mine-alpha", "1")
+	h.coreBTC(t, "core's BTC wallet empty", func(a uint64) bool { return a == 0 })
+
+	// A VAR bond, broadcast and not yet held by the server, then held.
+	xc, err := h.core.GetDEXConfig(host, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ba := xc.BondAssets["var"]
+	h.fund(t, float64(ba.Amt)/1e8+0.01, 0)
+	assetID, maintain := uint32(mon.BipID), true
+	if _, err := h.core.PostBond(&core.PostBondForm{Addr: host, AppPass: []byte(hStartup), Asset: &assetID, Bond: ba.Amt, MaintainTier: &maintain}); err != nil {
+		t.Fatal(err)
+	}
+	bondNamed := func(what string) {
+		t.Helper()
+		b := h.blocked(t, what)
+		if len(b.Bonds) != 1 || b.Bonds[0].Symbol != "VAR" || b.Bonds[0].Atoms != ba.Amt || !b.Bonds[0].RefundAfter.After(time.Now()) || len(b.Balances) > 0 {
+			t.Errorf("%s: bonds %+v, want the VAR bond of %d with a refund date ahead", what, b.Bonds, ba.Amt)
+		}
+		if b.ServerUnreached {
+			t.Errorf("%s: server named unreached", what)
+		}
+	}
+	bondNamed("bond broadcast")
+	waitFor(t, "the server to hold the bond", 3*time.Minute, func() bool {
+		x, err := h.core.Exchange(host)
+		if err == nil && x.Auth.LiveStrength >= 1 {
+			return true
+		}
+		mineVAR(t, 1)
+		time.Sleep(2 * time.Second)
+		return false
+	})
+	bondNamed("bond held")
+
+	// An order booked, then its match.
+	h.fund(t, 3, 0)
+	h.fund(t, 3, 0)
+	h.settle(t)
+	r.cp, r.stopCp = newCounterparty(t)
+	id := r.trade(true, func() {
+		if b := h.blocked(t, "order booked"); !b.Booked || b.Match {
+			t.Errorf("order booked: booked %v, match %v", b.Booked, b.Match)
+		}
+	})
+	waitFor(t, "the match", time.Minute, func() bool { return r.match(id) != nil })
+	if b := h.blocked(t, "match"); !b.Match || b.Booked {
+		t.Errorf("match: match %v, booked %v", b.Match, b.Booked)
+	}
+	if err := h.mgr.ResetTrading(hStartup); err == nil {
+		t.Fatal("reset with a match passed")
+	}
+	r.redeemed("the sale", id)
+	r.mined("the trade done", 3*time.Minute, func() bool { return !h.core.Active() })
+	if b := h.blocked(t, "after the trade"); b.Match || b.Booked {
+		t.Error("after the trade: an order still named")
+	}
+
+	// The server out of reach: disabling the account is named too.
+	serverUp := true
+	t.Cleanup(func() {
+		if !serverUp {
+			dexServer(t, true)
+		}
+	})
+	dexServer(t, false)
+	serverUp = false
+	waitFor(t, "core to lose the server", time.Minute, func() bool {
+		x, err := h.core.Exchange(host)
+		return err == nil && x.ConnectionStatus != comms.Connected
+	})
+	if b := h.blocked(t, "server out of reach"); !b.ServerUnreached || len(b.Bonds) != 1 {
+		t.Errorf("server out of reach: %+v, want the bond and the server named", b)
+	}
+	dexServer(t, true)
+	serverUp = true
+	if _, err := os.Stat(h.mgr.dexDir()); err != nil {
+		t.Errorf("DEX data after the refusals: %v", err)
+	}
+}
+
+// TestResetThenSwitch: with nothing held, the reset deletes the trading data
+// and turns trading off; turning trading on with another wallet then
+// initializes core from that wallet's seed, and the first wallet keeps its
+// trading account.
+func TestResetThenSwitch(t *testing.T) {
+	h := newTradingHarness(t)
+	h.ltcSynced(t)
+	w2 := newSyncedWallet(t, h.mgr, "w2")
+	if err := h.mgr.TurnOnTrading(w2.GetWalletID(), hSpend, hStartup); !errors.Is(err, ErrTradingSetUp) {
+		t.Fatalf("turn-on with another wallet before the reset: %v, want %v", err, ErrTradingSetUp)
+	}
+	if err := h.mgr.ResetTrading(hStartup); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if h.mgr.TradingWalletID() != -1 || h.mgr.dex.core != nil {
+		t.Fatal("trading on or core running after the reset")
+	}
+	if _, err := os.Stat(h.mgr.dexDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("DEX data after the reset: %v", err)
+	}
+	if got := h.w.ReadInt32ConfigValueForKey(tradingAccountKey, -1); got != int32(h.acct) {
+		t.Errorf("first wallet's trading account %d, want %d", got, h.acct)
+	}
+	if err := h.mgr.TurnOnTrading(w2.GetWalletID(), hSpend, hStartup); err != nil {
+		t.Fatalf("turn-on with another wallet after the reset: %v", err)
+	}
+	want, err := h.mgr.DEXAppSeed(w2.GetWalletID(), hSpend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := h.mgr.dex.core.ExportSeed([]byte(hStartup)); err != nil || got != want {
+		t.Errorf("core's seed after the switch is not the second wallet's (%v)", err)
 	}
 }
