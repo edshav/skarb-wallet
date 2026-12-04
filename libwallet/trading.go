@@ -15,6 +15,7 @@ import (
 	"decred.org/dcrdex/client/asset/mon"
 	"decred.org/dcrdex/client/core"
 	"decred.org/dcrdex/dex"
+	"github.com/asdine/storm"
 	"github.com/decred/slog"
 	werrors "github.com/monetarium/monetarium-wallet/errors"
 	"github.com/monetarium/monetarium-wallet/wallet"
@@ -69,8 +70,7 @@ func (mgr *AssetsManager) TradingAvailable() bool { return vardexHosts[mgr.NetTy
 
 // TradingWalletID is the trading wallet's ID, or -1 with trading off.
 func (mgr *AssetsManager) TradingWalletID() int {
-	id := -1
-	mgr.ReadAppConfigValue(tradingWalletKey, &id)
+	id, _, _ := mgr.tradingWallet()
 	return id
 }
 
@@ -94,7 +94,9 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 	if host == "" {
 		return ErrTradingNotAvailable
 	}
-	if mgr.TradingWalletID() != -1 {
+	if _, on, err := mgr.tradingWallet(); err != nil {
+		return err
+	} else if on {
 		return ErrTradingSetUp
 	}
 	w, ok := mgr.WalletWithID(walletID).(*dcr.Asset)
@@ -187,8 +189,14 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 	}
 	// From here on each step needs only the startup passphrase and skips what
 	// is done, so a start with trading on can finish a turn-on cut short.
+	return createNativeWallets(c, appPW, xc.Assets)
+}
+
+// createNativeWallets creates core's native wallet for each coin of
+// nativeWallets the server lists that core does not hold yet.
+func createNativeWallets(c *core.Core, appPW []byte, listed map[uint32]*dex.Asset) error {
 	for _, assetID := range nativeWallets {
-		if xc.Assets[assetID] == nil || c.WalletState(assetID) != nil {
+		if listed[assetID] == nil || c.WalletState(assetID) != nil {
 			continue
 		}
 		err := c.CreateWallet(appPW, nil, &core.WalletForm{AssetID: assetID, Type: "SPV", Config: map[string]string{}})
@@ -197,6 +205,77 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 		}
 	}
 	return nil
+}
+
+// StartTrading starts the DEX client at app start, after OpenWallets with the
+// same startup passphrase. With trading off it does nothing. With trading on
+// it hands core the trading wallet, starts core, logs in and unlocks each
+// wallet core holds; the wallet pages wait for it, and on an error core
+// stops. It then creates any native wallet a turn-on cut short left out,
+// when the server's config is at hand, without failing on it.
+//
+// stage, if not nil, gets the login stage core reports, as a TradingStage*
+// value, from another goroutine.
+func (mgr *AssetsManager) StartTrading(startupPass string, stage func(string)) (err error) {
+	mgr.dex.turnOn.Lock()
+	defer mgr.dex.turnOn.Unlock()
+	walletID, on, err := mgr.tradingWallet()
+	if err != nil || !on {
+		return err
+	}
+	w, ok := mgr.WalletWithID(walletID).(*dcr.Asset)
+	acct := int32(-1)
+	if ok && w.WalletOpened() {
+		acct = w.ReadInt32ConfigValueForKey(tradingAccountKey, -1)
+	}
+	if acct < 0 {
+		return ErrTradingWalletUnusable
+	}
+	dcrw := w.Internal().DCR
+	mon.SetHostWallet(dcrw, hostSyncer{dcrw}, uint32(acct))
+	c, err := mgr.startDEX()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			mgr.stopCore(false)
+			_ = dcrw.LockAccount(context.Background(), uint32(acct))
+		}
+	}()
+	appPW := []byte(startupPass)
+	if err := loginReporting(c, appPW, stage); err != nil {
+		return fmt.Errorf("logging in to the DEX client: %w", err)
+	}
+	// Login unlocks only the wallets its active orders need and, with a
+	// target tier set, the bond asset's; a refund needs its own unlocked.
+	for _, assetID := range append([]uint32{mon.BipID}, nativeWallets...) {
+		if c.WalletState(assetID) == nil {
+			continue
+		}
+		if err := c.OpenWallet(assetID, appPW); err != nil {
+			return fmt.Errorf("unlocking the DEX's %s wallet: %w", dex.BipIDSymbol(assetID), err)
+		}
+	}
+	if x, xerr := c.Exchange(vardexHosts[mgr.NetType()]); xerr == nil {
+		if werr := createNativeWallets(c, appPW, x.Assets); werr != nil {
+			log.Errorf("Finishing the DEX's wallets: %v", werr)
+		}
+	}
+	return nil
+}
+
+// tradingWallet reads the trading wallet's ID. A failed read is an error, not
+// trading off: at start, a silent off would leave a swap in flight unwatched.
+func (mgr *AssetsManager) tradingWallet() (walletID int, on bool, err error) {
+	err = mgr.params.DB.Get(appConfigBucketName, tradingWalletKey, &walletID)
+	if errors.Is(err, storm.ErrNotFound) {
+		return -1, false, nil
+	}
+	if err != nil {
+		return -1, false, fmt.Errorf("reading the trading wallet: %w", err)
+	}
+	return walletID, true, nil
 }
 
 // tradingAccount returns the wallet's trading account, creating it the first
@@ -326,3 +405,94 @@ type hostSyncer struct{ w *wallet.Wallet }
 var _ mon.HostSyncer = hostSyncer{}
 
 func (s hostSyncer) backend() (wallet.NetworkBackend, error) { return s.w.NetworkBackend() }
+
+// withDEX runs fn on the DEX client: the running one, or, if DEX data exists,
+// one started for fn and stopped after it. ran is false with no DEX data.
+func (mgr *AssetsManager) withDEX(fn func(c *core.Core) error) (ran bool, err error) {
+	mgr.dex.mu.Lock()
+	c := mgr.dex.core
+	mgr.dex.mu.Unlock()
+	if c != nil {
+		return true, fn(c)
+	}
+	if _, err := os.Stat(filepath.Join(mgr.dexDir(), "dexc.db")); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if c, err = mgr.startDEX(); err != nil {
+		return false, err
+	}
+	defer mgr.stopCore(false)
+	return true, fn(c)
+}
+
+// guardStartupChange applies a startup passphrase change to the DEX client,
+// whose app password it is, once core holds credentials: trading on, or a
+// turn-on cut short. It refuses a removal and a PIN there. undo reverts the
+// DEX client's password, for a change Skarb then fails to store.
+func (mgr *AssetsManager) guardStartupChange(oldPass, newPass string, newType int32) (undo func(), err error) {
+	mgr.dex.turnOn.Lock()
+	defer mgr.dex.turnOn.Unlock()
+	_, err = mgr.withDEX(func(c *core.Core) error {
+		if !c.IsInitialized() {
+			return nil
+		}
+		if newPass == "" {
+			return ErrStartupPassphraseInUse
+		}
+		if newType == sharedW.PassphraseTypePin {
+			return ErrStartupPIN
+		}
+		if err := c.ChangeAppPass([]byte(oldPass), []byte(newPass)); err != nil {
+			// Core already on the new password, from a change cut short
+			// before Skarb stored it: repeating the change repairs it.
+			if c.ChangeAppPass([]byte(newPass), []byte(newPass)) != nil {
+				return fmt.Errorf("changing the DEX client's password: %w", err)
+			}
+		}
+		undo = func() {
+			_, err := mgr.withDEX(func(c *core.Core) error {
+				return c.ChangeAppPass([]byte(newPass), []byte(oldPass))
+			})
+			if err != nil {
+				log.Errorf("Reverting the DEX client's password: %v", err)
+			}
+		}
+		return nil
+	})
+	if undo == nil {
+		undo = func() {}
+	}
+	return undo, err
+}
+
+// coreLoginStages maps the stages core's Login reports to Skarb's.
+var coreLoginStages = map[string]string{
+	"Verifying credentials...":     TradingStageCredentials,
+	"Connecting wallets...":        TradingStageWallets,
+	"Resuming active trades...":    TradingStageSwaps,
+	"Connecting to DEX servers...": TradingStageServer,
+}
+
+// loginReporting runs core's Login, passing each stage it reports to stage.
+func loginReporting(c *core.Core, appPW []byte, stage func(string)) error {
+	if stage == nil {
+		return c.Login(appPW)
+	}
+	stage(TradingStageLogin)
+	feed := c.NotificationFeed()
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case n := <-feed.C:
+				if s, ok := coreLoginStages[n.Details()]; ok && n.Type() == core.NoteTypeLogin {
+					stage(s)
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	defer func() { close(done); feed.ReturnFeed() }()
+	return c.Login(appPW)
+}

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"io"
 	"os"
+
+	"github.com/monetarium/skarb-wallet/libwallet/utils"
 )
 
 // Turn-on refusals, for the UI to name.
@@ -13,7 +15,18 @@ var (
 	ErrTradingTurningOn          = errors.New("trading_turning_on")
 	ErrWatchOnly                 = errors.New("trading_watch_only_wallet")
 	ErrStartupPassphraseRequired = errors.New("trading_needs_startup_passphrase")
-	ErrStartupPIN                = errors.New("trading_startup_pin")
+	ErrStartupPIN                = errors.New(utils.ErrTradingStartupPIN)
+	ErrTradingWalletUnusable     = errors.New(utils.ErrTradingWalletUnusable)
+	ErrStartupPassphraseInUse    = errors.New(utils.ErrStartupPassphraseInUse)
+)
+
+// The stages of the DEX login at start, for StartTrading's stage callback.
+const (
+	TradingStageLogin       = "login"
+	TradingStageCredentials = "credentials"
+	TradingStageWallets     = "wallets"
+	TradingStageSwaps       = "swaps"
+	TradingStageServer      = "server"
 )
 
 // dexLogWriter takes the DEX client's log.

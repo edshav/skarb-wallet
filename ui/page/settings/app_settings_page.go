@@ -767,7 +767,7 @@ func (pg *AppSettingsPage) HandleUserInteractions(gtx C) {
 						}
 						err := pg.AssetsManager.ChangeStartupPassphrase(password, newPassword, sharedW.PassphraseTypePass)
 						if err != nil {
-							m.SetError(err.Error())
+							m.SetError(values.TranslateErr(err.Error()))
 							return false
 						}
 						pg.showNoticeSuccess(values.String(values.StrStartupPassConfirm))
@@ -817,7 +817,7 @@ func (pg *AppSettingsPage) HandleUserInteractions(gtx C) {
 				SetPositiveButtonCallback(func(_, password string, pm *modal.CreatePasswordModal) bool {
 					err := pg.AssetsManager.RemoveStartupPassphrase(password)
 					if err != nil {
-						pm.SetError(err.Error())
+						pm.SetError(values.TranslateErr(err.Error()))
 						return false
 					}
 					pg.showNoticeSuccess(values.StringF(values.StrStartupPasswordEnabled, values.String(values.StrDisabled)))

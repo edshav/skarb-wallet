@@ -17,6 +17,15 @@ func TranslateErr(errStr string) string {
 	case utils.ErrInvalidPassphrase:
 		return String(StrInvalidPassphrase)
 
+	case utils.ErrStartupPassphraseInUse:
+		return String(StrStartupPasswordInUse)
+
+	case utils.ErrTradingStartupPIN:
+		return String(StrTradingStartupPIN)
+
+	case utils.ErrTradingWalletUnusable:
+		return String(StrTradingWalletUnusable)
+
 	case utils.ErrNotConnected:
 		return String(StrNotConnected)
 
