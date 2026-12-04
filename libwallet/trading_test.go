@@ -246,3 +246,53 @@ func TestStartupPassphraseGuards(t *testing.T) {
 		t.Errorf("DEX login after the repair: %v", err)
 	}
 }
+
+// TestTicketsRefusedFromTradingAccount: with trading on, a ticket purchase
+// and the ticket buyer are refused for the trading account and only for it;
+// with trading off a purchase is not refused for trading's sake. Core need not
+// run. The buyer is only started where it must be refused before it runs: it
+// needs a synced wallet.
+func TestTicketsRefusedFromTradingAccount(t *testing.T) {
+	const spend = "spending pass"
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := a.(*dcr.Asset)
+	acct, err := tradingAccount(w, spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buyer := func(account uint32) error {
+		w.SetAutoTicketsBuyerConfig("", int32(account), 0)
+		return w.StartTicketBuyer(spend)
+	}
+	purchase := func(account uint32) error {
+		_, err := w.PurchaseTickets(int32(account), 1, "", spend, nil)
+		return err
+	}
+
+	// Trading off: no refusal for trading (the purchase fails for want of funds).
+	if err := purchase(acct); errors.Is(err, ErrTradingAccountTickets) {
+		t.Error("purchase refused for trading with trading off")
+	}
+
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := purchase(acct); !errors.Is(err, ErrTradingAccountTickets) {
+		t.Errorf("purchase from the trading account: %v, want %v", err, ErrTradingAccountTickets)
+	}
+	if err := buyer(acct); !errors.Is(err, ErrTradingAccountTickets) {
+		t.Errorf("ticket buyer on the trading account: %v, want %v", err, ErrTradingAccountTickets)
+	}
+	if err := purchase(0); errors.Is(err, ErrTradingAccountTickets) {
+		t.Error("purchase from the default account refused for trading")
+	}
+}

@@ -20,6 +20,8 @@ import (
 type Asset struct {
 	*sharedW.Wallet
 
+	tradingGuard TradingGuard
+
 	synced            bool
 	syncing           bool
 	waitingForHeaders bool

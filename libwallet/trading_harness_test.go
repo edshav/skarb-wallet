@@ -6,8 +6,13 @@ package libwallet
 
 import (
 	"context"
+	"decred.org/dcrdex/dex/config"
+	"decred.org/dcrdex/dex/order"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/decred/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +28,7 @@ import (
 	"decred.org/dcrdex/client/core"
 	"decred.org/dcrdex/dex"
 	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
+	"github.com/monetarium/monetarium-node/cointype"
 	"github.com/monetarium/monetarium-node/txscript/stdaddr"
 
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
@@ -73,6 +79,17 @@ func newSyncedWallet(t *testing.T, mgr *AssetsManager, name string) *dcr.Asset {
 	return w
 }
 
+// shutDown holds the managers shutdown has shut down: a second Shutdown
+// blocks.
+var shutDown sync.Map
+
+// shutdown shuts mgr down once, whoever calls it first: a test or its cleanup.
+func shutdown(mgr *AssetsManager) {
+	if _, done := shutDown.LoadOrStore(mgr, true); !done {
+		mgr.Shutdown()
+	}
+}
+
 func newHarnessManager(t *testing.T) *AssetsManager {
 	t.Helper()
 	dir := t.TempDir()
@@ -80,7 +97,7 @@ func newHarnessManager(t *testing.T) *AssetsManager {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(mgr.Shutdown)
+	t.Cleanup(func() { shutdown(mgr) })
 	if err := mgr.SetStartupPassphrase(hStartup, sharedW.PassphraseTypePass); err != nil {
 		t.Fatal(err)
 	}
@@ -126,10 +143,11 @@ func (h *tradingHarness) fund(t *testing.T, amt float64, expiry int64) string {
 		t.Fatal(err)
 	}
 	var utxos []struct {
-		Txid   string  `json:"txid"`
-		Vout   uint32  `json:"vout"`
-		Tree   int8    `json:"tree"`
-		Amount float64 `json:"amount,string"`
+		Txid     string  `json:"txid"`
+		Vout     uint32  `json:"vout"`
+		Tree     int8    `json:"tree"`
+		Amount   float64 `json:"amount,string"`
+		CoinType uint8   `json:"cointype"`
 	}
 	if err := json.Unmarshal([]byte(varCtl(t, "alpha", "listunspent", "1", "9999999", "[]", "default")), &utxos); err != nil {
 		t.Fatal(err)
@@ -137,13 +155,13 @@ func (h *tradingHarness) fund(t *testing.T, amt float64, expiry int64) string {
 	const fee = 0.001
 	in := -1
 	for i, u := range utxos {
-		if u.Tree == 0 && u.Amount >= amt+fee+1 {
+		if u.Tree == 0 && u.CoinType == 0 && u.Amount >= amt+fee+1 { // VAR: alpha also holds SKA1
 			in = i
 			break
 		}
 	}
 	if in < 0 {
-		t.Fatalf("alpha has no regular output over %v VAR", amt+fee+1)
+		t.Fatalf("alpha has no regular VAR output over %v VAR", amt+fee+1)
 	}
 	u := utxos[in]
 	change := varCtl(t, "alpha", "getnewaddress")
@@ -501,5 +519,777 @@ func TestLoginAtStart(t *testing.T) {
 	}
 	if _, err := w.Internal().DCR.KnownAddress(context.Background(), decoded); err != nil {
 		t.Errorf("core's VAR address %s is not the reopened trading wallet's: %v", addr, err)
+	}
+}
+
+// TestSendSkipsOrderCoins: with an order booked, a send from the trading
+// account with the coins left to Skarb spends none of the order's funding
+// coins, and Skarb lists none of core's locked coins as spendable.
+func TestSendSkipsOrderCoins(t *testing.T) {
+	h := newTradingHarness(t)
+	appPW := []byte(hStartup)
+	host := vardexHosts[utils.Simulation]
+	xc, err := h.core.GetDEXConfig(host, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ba := xc.BondAssets["var"]
+	h.fund(t, float64(ba.Amt)/1e8+0.01, 0)
+	assetID := uint32(mon.BipID)
+	if _, err := h.core.PostBond(&core.PostBondForm{Addr: host, AppPass: appPW, Asset: &assetID, Bond: ba.Amt}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the server to hold the bond", 3*time.Minute, func() bool {
+		x, err := h.core.Exchange(host)
+		if err == nil && x.Auth.LiveStrength >= 1 {
+			return true
+		}
+		mineVAR(t, 1)
+		time.Sleep(2 * time.Second)
+		return false
+	})
+	h.fund(t, 2.5, 0)
+	o, err := h.core.Trade(appPW, &core.TradeForm{
+		Host: host, IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: 1_000_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := o.ID
+	t.Cleanup(func() { h.core.Cancel(id) })
+	h.fund(t, 1, 0) // a coin of Skarb's own, enough for the send
+	mineVAR(t, 2)   // the funding coins confirmed, so Skarb would list them
+	time.Sleep(3 * time.Second)
+
+	funding := map[string]bool{}
+	for _, c := range o.FundingCoins {
+		funding[c.StringID] = true
+	}
+	dcrw := h.w.Internal().DCR
+	unspents, err := h.w.UnspentOutputs(int32(h.acct))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range unspents {
+		hash, err := chainhash.NewHashFromStr(u.TxID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dcrw.LockedOutpoint(hash, u.Vout) {
+			t.Errorf("Skarb lists locked coin %s:%d as spendable (order funding: %v)", u.TxID, u.Vout, funding[fmt.Sprintf("%s:%d", u.TxID, u.Vout)])
+		}
+	}
+
+	dest := varCtl(t, "alpha", "getnewaddress")
+	if err := h.w.NewUnsignedTx(int32(h.acct), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.w.AddSendDestination(0, dest, 30_000_000, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := dcrw.UnlockAccount(context.Background(), h.acct, []byte(hSpend)); err != nil {
+		t.Fatal(err)
+	}
+	txid, err := h.w.Broadcast(hSpend, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, _ := chainhash.NewHashFromStr(txid)
+	txs, _, err := dcrw.GetTransactionsByHashes(context.Background(), []*chainhash.Hash{hash})
+	if err != nil || len(txs) != 1 {
+		t.Fatalf("the send's tx: %v", err)
+	}
+	for _, in := range txs[0].TxIn {
+		op := fmt.Sprintf("%s:%d", in.PreviousOutPoint.Hash, in.PreviousOutPoint.Index)
+		if funding[op] {
+			t.Errorf("the send spent the order's funding coin %s", op)
+		}
+	}
+}
+
+// postBond posts a VAR bond with renewal on and waits for the server to hold
+// it.
+func (h *tradingHarness) postBond(t *testing.T) {
+	t.Helper()
+	host := vardexHosts[utils.Simulation]
+	xc, err := h.core.GetDEXConfig(host, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ba := xc.BondAssets["var"]
+	h.fund(t, float64(ba.Amt)/1e8+0.01, 0)
+	assetID, maintain := uint32(mon.BipID), true
+	if _, err := h.core.PostBond(&core.PostBondForm{Addr: host, AppPass: []byte(hStartup), Asset: &assetID, Bond: ba.Amt, MaintainTier: &maintain}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the server to hold the bond", 3*time.Minute, func() bool {
+		x, err := h.core.Exchange(host)
+		if err == nil && x.Auth.LiveStrength >= 1 {
+			return true
+		}
+		mineVAR(t, 1)
+		time.Sleep(2 * time.Second)
+		return false
+	})
+}
+
+// settle confirms what was sent to the trading account, so Skarb's sends may
+// spend it, and waits for Skarb's wallet to reach the tip.
+func (h *tradingHarness) settle(t *testing.T) {
+	t.Helper()
+	mineVAR(t, 2)
+	tip, err := strconv.ParseInt(varCtl(t, "alpha", "getblockcount"), 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Skarb at the tip", time.Minute, func() bool { return int64(h.w.GetBestBlockHeight()) >= tip })
+}
+
+// send sends atoms of VAR from the trading account to the alpha wallet, with
+// utxos picked or, if nil, Skarb's own selection.
+func (h *tradingHarness) send(t *testing.T, atoms int64, utxos []*sharedW.UnspentOutput) (string, error) {
+	t.Helper()
+	if err := h.w.NewUnsignedTx(int32(h.acct), utxos); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.w.AddSendDestination(0, varCtl(t, "alpha", "getnewaddress"), atoms, false); err != nil {
+		t.Fatal(err)
+	}
+	return h.w.Broadcast(hSpend, "")
+}
+
+// TestTradingAccountSends: the guards on Skarb's own sends from the trading
+// account, with VAR the bond asset and renewal on. A send larger than core's
+// available VAR is refused, naming it, and one within it succeeds with the
+// account locked and leaves it locked. A send whose picked coin was locked
+// after the coin list was shown is refused, and so is one whose picked coins
+// an order's split spent. With core stopped (a start that
+// went on without trading) any send from the account is refused.
+func TestTradingAccountSends(t *testing.T) {
+	h := newTradingHarness(t)
+	ctx := context.Background()
+	dcrw := h.w.Internal().DCR
+	h.postBond(t)
+	h.fund(t, 2.5, 0)
+	var bal *core.WalletBalance
+	waitFor(t, "core's bond reserve", 2*time.Minute, func() bool {
+		bal, _ = h.core.AssetBalance(mon.BipID)
+		return bal != nil && bal.BondReserves > 0
+	})
+
+	h.settle(t)
+	var over *TradingSendOverError
+	if _, err := h.send(t, int64(bal.Available)+1e7, nil); !errors.As(err, &over) || over.Available <= 0 || over.Available > int64(bal.Available) {
+		t.Errorf("send over core's available %d: %v", bal.Available, err)
+	}
+
+	// Max: the recipient is the sweep's change output, and all of it counts.
+	if err := h.w.NewUnsignedTx(int32(h.acct), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.w.AddSendDestination(0, varCtl(t, "alpha", "getnewaddress"), 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.w.Broadcast(hSpend, ""); !errors.As(err, &over) {
+		t.Errorf("Max send from the trading account: %v, want at most %d available", err, bal.Available)
+	}
+
+	if err := dcrw.LockAccount(ctx, h.acct); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.send(t, 30_000_000, nil); err != nil {
+		t.Fatalf("send within core's available VAR: %v", err)
+	}
+	waitFor(t, "Skarb's lock after the send", 10*time.Second, func() bool {
+		unlocked, _ := dcrw.AccountUnlocked(ctx, h.acct)
+		return !unlocked
+	})
+
+	// The coin list as shown, then a coin from it locked, by the call core's
+	// FundOrder makes through the host wallet (LockUnspent, an outpoint
+	// lock): core funds through a split with a bond reserve to keep, which
+	// spends coins instead of locking them.
+	h.settle(t)
+	shown, err := h.w.UnspentOutputs(int32(h.acct))
+	if err != nil || len(shown) == 0 {
+		t.Fatalf("coin list: %v", err)
+	}
+	picked, err := chainhash.NewHashFromStr(shown[0].TxID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Just under core's available VAR before the lock: after it, the guard
+	// alone would refuse the send for the amount, not as a coin in use.
+	before, err := h.core.AssetBalance(mon.BipID)
+	if err != nil || before.Available < 2e6 {
+		t.Fatalf("core's available VAR: %v, %v", before, err)
+	}
+	dcrw.LockOutpoint(picked, shown[0].Vout)
+	if _, err := h.send(t, int64(before.Available)-1e6, shown); err == nil || err.Error() != utils.ErrCoinInUse {
+		t.Errorf("send of a picked coin locked after the list was shown: %v, want %s", err, utils.ErrCoinInUse)
+	}
+	dcrw.UnlockOutpoint(picked, shown[0].Vout)
+
+	// Every coin locked: core reports the reserve capped at 0 available, the
+	// rest as a deficit. The send is refused for the amount, not for a
+	// reserve not set yet.
+	var locked []*chainhash.Hash
+	for _, u := range shown {
+		hash, err := chainhash.NewHashFromStr(u.TxID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dcrw.LockOutpoint(hash, u.Vout)
+		locked = append(locked, hash)
+	}
+	if err := (tradingGuard{mgr: h.mgr, w: h.w}).CheckSend(h.acct, cointype.CoinTypeVAR, 1); !errors.As(err, &over) || over.Available != 0 {
+		t.Errorf("send with every coin locked: %v, want at most 0 available", err)
+	}
+	for i, u := range shown {
+		dcrw.UnlockOutpoint(locked[i], u.Vout)
+	}
+
+	// And picked coins an order's split spent after the list was shown: the
+	// wallet refuses the send at publish, and Skarb gives the same refusal.
+	h.settle(t)
+	shown, err = h.w.UnspentOutputs(int32(h.acct))
+	if err != nil || len(shown) == 0 {
+		t.Fatalf("coin list: %v", err)
+	}
+	o, err := h.core.Trade([]byte(hStartup), &core.TradeForm{
+		Host: vardexHosts[utils.Simulation], IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: 1_000_000,
+		Options: map[string]string{"swapsplit": "true"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := o.ID
+	t.Cleanup(func() { h.core.Cancel(id) })
+	// Spent, not locked: else the lock check refuses and the publish's
+	// double spend is not what is tested.
+	for _, u := range shown {
+		hash, _ := chainhash.NewHashFromStr(u.TxID)
+		if dcrw.LockedOutpoint(hash, u.Vout) {
+			t.Fatalf("picked coin %s:%d locked, not spent by the order's split", u.TxID, u.Vout)
+		}
+	}
+	if _, err := h.send(t, 10_000_000, shown); err == nil || err.Error() != utils.ErrCoinInUse {
+		t.Errorf("send of picked coins an order's split spent: %v, want %s", err, utils.ErrCoinInUse)
+	}
+
+	h.fund(t, 1, 0) // a coin of Skarb's own: the order took the others
+	h.settle(t)
+	h.mgr.stopCore(false)
+	if _, err := h.send(t, 10_000_000, nil); !errors.Is(err, ErrTradingNotRunning) {
+		t.Errorf("send with core stopped: %v, want %v", err, ErrTradingNotRunning)
+	}
+
+}
+
+// TestTradingAccountSKA: 1000 SKA1 in the trading account, which read as VAR
+// would be 1000 VAR, far over what the test funds. Core's VAR balance leaves
+// it out and its history reads no SKA1 amount as VAR; an order over the
+// account's VAR is refused for funds, and a smaller one is funded from VAR
+// outputs; Skarb's own VAR and SKA1 sends from the account each stay in their
+// coin.
+func TestTradingAccountSKA(t *testing.T) {
+	h := newTradingHarness(t)
+	dcrw := h.w.Internal().DCR
+	h.postBond(t)
+	h.fund(t, 2.5, 0)
+
+	addr, err := h.w.CurrentAddress(int32(h.acct))
+	if err != nil {
+		t.Fatal(err)
+	}
+	skaTx := strings.TrimSpace(varCtl(t, "alpha", "sendmany", "default", fmt.Sprintf(`{"%s":"1000"}`, addr), "1", "", "1"))
+	mineVAR(t, 2)
+	waitFor(t, "Skarb to see the SKA1", time.Minute, func() bool {
+		us, _ := h.w.UnspentOutputs(int32(h.acct))
+		for _, u := range us {
+			if u.TxID == skaTx {
+				return true
+			}
+		}
+		return false
+	})
+
+	const tooMuch = 100e8 // atoms: the test funds about 3 VAR
+	bal, err := h.core.AssetBalance(mon.BipID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total := bal.Available + bal.Locked + bal.Immature; total >= tooMuch {
+		t.Errorf("core's VAR balance %d counts the SKA1", total)
+	}
+	hist, err := h.core.TxHistory(mon.BipID, 0, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Core lists the SKA1 receipt in its VAR history, as a receive of 0 VAR;
+	// what matters here is that no amount reads the SKA1 as VAR.
+	for _, tx := range hist {
+		if tx.Amount >= tooMuch {
+			t.Errorf("core's VAR history reads the SKA1 as VAR: %+v", tx)
+		}
+	}
+
+	// coinTypes are the coin types of a transaction's inputs and outputs.
+	coinTypes := func(txid string) map[cointype.CoinType]bool {
+		t.Helper()
+		hash, _ := chainhash.NewHashFromStr(txid)
+		txs, _, err := dcrw.GetTransactionsByHashes(context.Background(), []*chainhash.Hash{hash})
+		if err != nil || len(txs) != 1 {
+			t.Fatalf("tx %s: %v", txid, err)
+		}
+		cts := map[cointype.CoinType]bool{}
+		for _, out := range txs[0].TxOut {
+			cts[out.CoinType] = true
+		}
+		for _, in := range txs[0].TxIn {
+			prev, _, err := dcrw.GetTransactionsByHashes(context.Background(), []*chainhash.Hash{&in.PreviousOutPoint.Hash})
+			if err != nil || len(prev) != 1 {
+				t.Fatalf("input %v: %v", in.PreviousOutPoint, err)
+			}
+			cts[prev[0].TxOut[in.PreviousOutPoint.Index].CoinType] = true
+		}
+		return cts
+	}
+
+	// 10 VAR: over the account's VAR (about 3), far under the SKA1 read as VAR.
+	big := &core.TradeForm{
+		Host: vardexHosts[utils.Simulation], IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 10e8, Rate: 1_000_000,
+	}
+	if o, err := h.core.Trade([]byte(hStartup), big); err == nil {
+		h.core.Cancel(o.ID)
+		t.Error("10 VAR order funded with about 3 VAR in the account")
+	} else if !strings.Contains(err.Error(), "not enough to cover") {
+		t.Errorf("10 VAR order: %v, want refused for funds", err)
+	}
+	o, err := h.core.Trade([]byte(hStartup), &core.TradeForm{
+		Host: vardexHosts[utils.Simulation], IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: 1_000_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := o.ID
+	t.Cleanup(func() { h.core.Cancel(id) })
+	for _, c := range o.FundingCoins {
+		txid, vout, _ := strings.Cut(c.StringID, ":")
+		hash, _ := chainhash.NewHashFromStr(txid)
+		n, _ := strconv.Atoi(vout)
+		txs, _, err := dcrw.GetTransactionsByHashes(context.Background(), []*chainhash.Hash{hash})
+		if err != nil || len(txs) != 1 || n >= len(txs[0].TxOut) {
+			t.Fatalf("order funding coin %s: %v", c.StringID, err)
+		}
+		if ct := txs[0].TxOut[n].CoinType; ct != cointype.CoinTypeVAR {
+			t.Errorf("order funding coin %s: coin type %v", c.StringID, ct)
+		}
+	}
+
+	h.settle(t)
+	varTx, err := h.send(t, 30_000_000, nil)
+	if err != nil {
+		t.Fatalf("VAR send: %v", err)
+	}
+	if cts := coinTypes(varTx); len(cts) != 1 || !cts[cointype.CoinTypeVAR] {
+		t.Errorf("VAR send: coin types %v", cts)
+	}
+
+	if err := h.w.NewUnsignedTx(int32(h.acct), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.w.SetTxCoinType(cointype.CoinType(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.w.AddSendDestinationBig(0, varCtl(t, "alpha", "getnewaddress"), 5e18, "5000000000000000000", false, false); err != nil {
+		t.Fatal(err)
+	}
+	skaSend, err := h.w.Broadcast(hSpend, "")
+	if err != nil {
+		t.Fatalf("SKA1 send: %v", err)
+	}
+	if cts := coinTypes(skaSend); len(cts) != 1 || !cts[cointype.CoinType(1)] {
+		t.Errorf("SKA1 send: coin types %v", cts)
+	}
+}
+
+// dexServer stops or starts the dcrdex harness's server, in its tmux window;
+// a start runs it on the same database, so accounts and bonds stay.
+func dexServer(t *testing.T, start bool) {
+	t.Helper()
+	home, _ := os.UserHomeDir()
+	keys := []string{"C-c"}
+	if start {
+		keys = []string{filepath.Join(home, "dextest", "dcrdex", "run"), "C-m"}
+	}
+	args := append([]string{"send-keys", "-t", "dcrdex-harness:0"}, keys...)
+	if out, err := exec.Command(filepath.Join(home, "dextest", "bin-tmux", "tmux"), args...).CombinedOutput(); err != nil {
+		t.Fatalf("tmux %v: %v %s", args, err, out)
+	}
+	waitFor(t, fmt.Sprintf("the VARDEX server up=%v", start), time.Minute, func() bool {
+		conn, err := net.DialTimeout("tcp", vardexHosts[utils.Simulation], time.Second)
+		if err == nil {
+			conn.Close()
+		}
+		return (err == nil) == start
+	})
+}
+
+// restart shuts h's Skarb down and starts it again on the same data: wallets
+// opened, trading started, the wallet synced over SPV.
+func (h *tradingHarness) restart(t *testing.T) *tradingHarness {
+	t.Helper()
+	shutdown(h.mgr)
+	dir := filepath.Dir(h.mgr.params.RootDir) // RootDir is under the network's folder
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdown(mgr) })
+	if err := mgr.OpenWallets(hStartup); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.StartTrading(hStartup, nil); err != nil {
+		t.Fatal(err)
+	}
+	w := mgr.WalletWithID(h.w.GetWalletID()).(*dcr.Asset)
+	w.SaveUserConfigValue(sharedW.SpvPersistentPeerAddressesConfigKey, "127.0.0.1:19660;127.0.0.1:19670")
+	if err := w.SpvSync(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the restarted wallet synced", 2*time.Minute, func() bool { return w.IsSynced() })
+	return &tradingHarness{mgr: mgr, w: w, acct: h.acct, core: mgr.dex.core}
+}
+
+// TestSendBeforeServer: with VAR the bond asset and renewal on, and the
+// VARDEX server stopped since Skarb started, core holds no server config and
+// no bond reserve, and a send from the trading account is refused. The
+// refusal lifts once the server is back and core reports the reserve, and,
+// with the server out again since a restart, once the VARDEX account is
+// disabled, an order booked before the server went notwithstanding.
+func TestSendBeforeServer(t *testing.T) {
+	h := newTradingHarness(t)
+	h.postBond(t)
+	h.fund(t, 2.5, 0)
+	h.settle(t)
+	host := vardexHosts[utils.Simulation]
+
+	serverUp := true
+	t.Cleanup(func() {
+		if !serverUp {
+			dexServer(t, true)
+		}
+	})
+	stopServer := func() { dexServer(t, false); serverUp = false }
+	refused := func(h *tradingHarness, when string) {
+		t.Helper()
+		x, err := h.core.Exchange(host)
+		if err != nil || len(x.Assets) != 0 {
+			t.Fatalf("%s: core holds a server config (%v)", when, err)
+		}
+		if _, err := h.send(t, 10_000_000, nil); !errors.Is(err, ErrTradingNoServer) {
+			t.Errorf("%s: send %v, want %v", when, err, ErrTradingNoServer)
+		}
+	}
+
+	// The server comes back.
+	stopServer()
+	h2 := h.restart(t)
+	refused(h2, "server out since the start")
+	dexServer(t, true)
+	serverUp = true
+	waitFor(t, "core's bond reserve", 3*time.Minute, func() bool {
+		bal, err := h2.core.AssetBalance(mon.BipID)
+		return err == nil && bal.BondReserves > 0
+	})
+	h2.settle(t)
+	if _, err := h2.send(t, 10_000_000, nil); err != nil {
+		t.Errorf("send once the server is back: %v", err)
+	}
+	h2.settle(t) // the change confirmed, to send from after the restart
+
+	// The account is disabled, the server still out, with an order booked
+	// before it went: core revokes it at the login with no server config,
+	// so the account has no active order to keep it from being disabled.
+	o, err := h2.core.Trade([]byte(hStartup), &core.TradeForm{
+		Host: host, IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: 1_000_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the order booked", time.Minute, func() bool {
+		ord, err := h2.core.Order(o.ID)
+		return err == nil && ord.Status == order.OrderStatusBooked
+	})
+	h2.settle(t) // the order's split confirmed, to send from after the restart
+	stopServer()
+	h3 := h2.restart(t)
+	refused(h3, "server out since the second start")
+	if ord, err := h3.core.Order(o.ID); err != nil || ord.Status != order.OrderStatusRevoked {
+		t.Fatalf("order booked before the server went: %v, want revoked", err)
+	}
+	if err := h3.core.ToggleAccountStatus([]byte(hStartup), host, true); err != nil {
+		t.Fatal(err)
+	}
+	if x, err := h3.core.Exchange(host); err != nil || !x.Disabled || len(x.Assets) != 0 {
+		t.Fatalf("disabled account with no config: %+v, %v", x, err)
+	}
+	if _, err := h3.send(t, 10_000_000, nil); err != nil {
+		t.Errorf("send once the account is disabled: %v", err)
+	}
+}
+
+func btcCtl(t *testing.T, script string, args ...string) string {
+	t.Helper()
+	home, _ := os.UserHomeDir()
+	cmd := exec.Command(filepath.Join(home, "dextest", "btc", "harness-ctl", script), args...)
+	cmd.Dir = filepath.Dir(cmd.Path)
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(home, "dextest", "bin-btc")+":"+os.Getenv("PATH")) // the harness's bitcoin-cli
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("btc %s %v: %v: %s", script, args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// newCounterparty starts a second DEX client to trade against Skarb's core:
+// the VAR harness's trading1 wallet and the BTC harness's beta wallet, a BTC
+// bond. stop shuts it down, as a client that quits mid-swap. Each run leaves
+// its bond and a stopped trade's BTC funding coin locked in beta, until beta's
+// bitcoind restarts.
+func newCounterparty(t *testing.T) (c *core.Core, stop func()) {
+	t.Helper()
+	home, _ := os.UserHomeDir()
+	dir := t.TempDir()
+	c, err := core.New(&core.Config{
+		DBPath: filepath.Join(dir, "dexc.db"), Net: dex.Simnet, NoRateSources: true,
+		NoAutoWalletLock: true, // trading1 and beta are shared: leave them unlocked
+		Logger:           dex.NewLogger("CPTY", slog.LevelInfo, os.Stdout),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { c.Run(ctx); close(done) }()
+	stop = func() { cancel(); <-done }
+	t.Cleanup(stop)
+	<-c.Ready()
+
+	pw := []byte("counterparty pass")
+	if _, err := c.InitializeClient(pw, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Login(pw); err != nil {
+		t.Fatal(err)
+	}
+	varCfg, err := config.Parse(filepath.Join(home, "dextest", "var", "trading1", "trading1.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	varCfg["account"] = "default"
+	btcCfg, err := config.Parse(filepath.Join(home, "dextest", "btc", "beta", "beta.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []*core.WalletForm{
+		{AssetID: mon.BipID, Type: "dcrwalletRPC", Config: varCfg},
+		{AssetID: btc.BipID, Type: "bitcoindRPC", Config: btcCfg},
+	} {
+		if err := c.CreateWallet(pw, []byte("abc"), f); err != nil {
+			t.Fatalf("counterparty wallet %d: %v", f.AssetID, err)
+		}
+	}
+	host := vardexHosts[utils.Simulation]
+	xc, err := c.GetDEXConfig(host, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetID, maintain := uint32(btc.BipID), false
+	if _, err := c.PostBond(&core.PostBondForm{Addr: host, AppPass: pw, Asset: &assetID, Bond: xc.BondAssets["btc"].Amt, MaintainTier: &maintain}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the server to hold the counterparty's bond", 3*time.Minute, func() bool {
+		x, err := c.Exchange(host)
+		if err == nil && x.Auth.LiveStrength >= 1 {
+			return true
+		}
+		btcCtl(t, "mine-alpha", "1")
+		time.Sleep(2 * time.Second)
+		return false
+	})
+	return c, stop
+}
+
+// TestSwapsAfterSend: after a send from the trading account and Skarb's lock
+// following it, a swap from the account, a redeem into it and a refund to it
+// each succeed: core unlocks the account again for each. Each runs after a
+// send and Skarb's lock since the order was placed (placing it unlocks). Needs the client
+// built with the dcrdex harness's lock times (see the check below).
+func TestSwapsAfterSend(t *testing.T) {
+	if dex.LockTimeMaker(dex.Simnet) != 2*time.Minute || dex.LockTimeTaker(dex.Simnet) != time.Minute {
+		t.Fatal("build with the dcrdex harness's lock times: go test -tags harness -ldflags \"-X 'decred.org/dcrdex/dex.testLockTimeTaker=1m' -X 'decred.org/dcrdex/dex.testLockTimeMaker=2m'\"")
+	}
+	h := newTradingHarness(t)
+	h.postBond(t)
+	h.fund(t, 3, 0)
+	h.fund(t, 3, 0) // two coins: orders lock or split one, sends take the other
+	btcAddr, err := h.core.NewDepositAddress(btc.BipID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	btcCtl(t, "alpha", "sendtoaddress", btcAddr, "0.1")
+	btcCtl(t, "mine-alpha", "1")
+	h.settle(t)
+	cp, stopCp := newCounterparty(t)
+
+	dcrw := h.w.Internal().DCR
+	ctx := context.Background()
+	// sendAndRelock is a send from the trading account and Skarb's lock after
+	// it, which locks the account core holds unlocked (Trade unlocks it).
+	sendAndRelock := func() {
+		t.Helper()
+		h.settle(t) // a confirmed coin to send: orders take the others
+		if _, err := h.send(t, 10_000_000, nil); err != nil {
+			t.Fatalf("send: %v", err)
+		}
+		waitFor(t, "Skarb's lock after the send", 10*time.Second, func() bool {
+			unlocked, _ := dcrw.AccountUnlocked(ctx, h.acct)
+			return !unlocked
+		})
+	}
+
+	host := vardexHosts[utils.Simulation]
+	order1 := func(c *core.Core, pw string, sell bool) dex.Bytes {
+		t.Helper()
+		o, err := c.Trade([]byte(pw), &core.TradeForm{
+			Host: host, IsLimit: true, Sell: sell, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: 1_000_000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o.ID
+	}
+	match := func(c *core.Core, id dex.Bytes) *core.Match {
+		ord, err := c.Order(id)
+		if err != nil || len(ord.Matches) == 0 {
+			return nil
+		}
+		return ord.Matches[0]
+	}
+	// mined waits for done, mining a block on each chain every 3 s.
+	mined := func(what string, timeout time.Duration, done func() bool) {
+		t.Helper()
+		waitFor(t, what, timeout, func() bool {
+			if done() {
+				return true
+			}
+			mineVAR(t, 1)
+			btcCtl(t, "mine-alpha", "1")
+			time.Sleep(3 * time.Second)
+			return false
+		})
+	}
+	// trade books Skarb's order first, so Skarb is the maker and swaps first.
+	// Placing it unlocks the account, so a send and Skarb's lock follow before
+	// the counterparty's order makes the match.
+	trade := func(skarbSells bool) dex.Bytes {
+		t.Helper()
+		id := order1(h.core, hStartup, skarbSells)
+		waitFor(t, "Skarb's order booked", time.Minute, func() bool {
+			ord, err := h.core.Order(id)
+			return err == nil && ord.Status == order.OrderStatusBooked
+		})
+		sendAndRelock()
+		order1(cp, "counterparty pass", !skarbSells)
+		return id
+	}
+	maker := func(what string, id dex.Bytes) {
+		t.Helper()
+		if m := match(h.core, id); m.Side != order.Maker {
+			t.Errorf("%s: Skarb is the %v, want the maker", what, m.Side)
+		}
+	}
+
+	// Skarb sells VAR: its swap goes out from the trading account.
+	sold := trade(true)
+	mined("the sale redeemed", 5*time.Minute, func() bool {
+		m := match(h.core, sold)
+		return m != nil && m.Status >= order.MakerRedeemed
+	})
+	maker("sale", sold)
+
+	// Skarb buys VAR: its redeem pays into the trading account.
+	bought := trade(false)
+	mined("the purchase redeemed", 5*time.Minute, func() bool {
+		m := match(h.core, bought)
+		return m != nil && m.Status >= order.MakerRedeemed
+	})
+	maker("purchase", bought)
+
+	// Skarb sells VAR to a counterparty that quits once matched, before it
+	// can swap; after Skarb's swap, a send and Skarb's lock, Skarb refunds
+	// the swap after its lock time.
+	refunded := trade(true)
+	waitFor(t, "the match", time.Minute, func() bool { return match(h.core, refunded) != nil })
+	stopCp()
+	maker("refund", refunded)
+	mined("Skarb's swap", 2*time.Minute, func() bool { return match(h.core, refunded).Swap != nil })
+	sendAndRelock()
+	mined("the refund", 6*time.Minute, func() bool { return match(h.core, refunded).Refund != nil })
+}
+
+// TestSendAllThenRenewal: with VAR the bond asset and renewal on, a send of
+// all of core's available VAR from the trading account, the fee taken from
+// the amount, succeeds, and the next renewal posts its bond from what core
+// kept back.
+func TestSendAllThenRenewal(t *testing.T) {
+	h := newTradingHarness(t)
+	h.postBond(t)
+	h.fund(t, 2, 0)
+	h.settle(t)
+	var bal *core.WalletBalance
+	waitFor(t, "core's bond reserve", 2*time.Minute, func() bool {
+		var err error
+		bal, err = h.core.AssetBalance(mon.BipID)
+		return err == nil && bal.BondReserves > 0
+	})
+	feed := h.core.NotificationFeed()
+	defer feed.ReturnFeed()
+
+	if err := h.w.NewUnsignedTx(int32(h.acct), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.w.AddSendDestinationBig(0, varCtl(t, "alpha", "getnewaddress"), int64(bal.Available), "", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.w.Broadcast(hSpend, ""); err != nil {
+		t.Fatalf("send of all %d available, fee from the amount: %v", bal.Available, err)
+	}
+	if after, err := h.core.AssetBalance(mon.BipID); err != nil || after.Available > 1e5 {
+		t.Fatalf("core's available VAR after the send: %+v, %v", after, err)
+	}
+
+	// Simnet bonds expire in minutes; renewal posts when the bond weakens.
+	deadline := time.After(10 * time.Minute)
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case n := <-feed.C:
+			switch n.Topic() {
+			case core.TopicBondConfirming:
+				return // the renewal's bond is posted
+			case core.TopicBondPostError:
+				t.Fatalf("renewal: %s", n.Details())
+			case core.TopicBondRefunded: // a renewal funded by the refund, not the reserve
+				t.Fatalf("old bond refunded before the renewal: %s", n.Details())
+			}
+		case <-tick.C:
+			mineVAR(t, 1)
+		case <-deadline:
+			t.Fatal("no renewal bond within 10 minutes")
+		}
 	}
 }

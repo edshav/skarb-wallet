@@ -1099,4 +1099,10 @@ const EN = `
 "continueWithoutTrading" = "Continue without trading"
 "tradingNotRunning" = "Trading is not running this session: swaps and bond refunds wait until it starts. Sends and tickets from the Trading account are paused."
 "tradingWalletUnusable" = "the trading wallet cannot be used"
+"coinInUse" = "A coin you picked is now in use: pick the coins again."
+"tradingAccountTickets" = "Tickets cannot be bought from the trading account while trading is on."
+"tradingNotRunningSend" = "Trading is not running this session: sends from the trading account are paused."
+"tradingNoBondReserve" = "Trading is still setting aside the next bond: try the send again in a minute."
+"tradingNoServer" = "Trading cannot reach the server yet, so it cannot tell what the next bond needs: sends from the trading account wait until it does, or until the VARDEX account is disabled (Bond)."
+"tradingSendOver" = "Trading keeps the rest of this account for orders and bonds: at most %s can be sent, fee included."
 `

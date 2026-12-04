@@ -17,6 +17,7 @@ import (
 	"decred.org/dcrdex/dex"
 	"github.com/asdine/storm"
 	"github.com/decred/slog"
+	"github.com/monetarium/monetarium-node/cointype"
 	werrors "github.com/monetarium/monetarium-wallet/errors"
 	"github.com/monetarium/monetarium-wallet/wallet"
 
@@ -495,4 +496,83 @@ func loginReporting(c *core.Core, appPW []byte, stage func(string)) error {
 	}()
 	defer func() { close(done); feed.ReturnFeed() }()
 	return c.Login(appPW)
+}
+
+// tradingGuard refuses what trading forbids for one wallet's trading account:
+// tickets while trading is on; any send while core is not running (a start
+// that went on without trading); a VAR send larger than core's available VAR,
+// or made before core has set its bond reserve or reached the server. It reads
+// the state at each call; a failed balance read refuses, and no VARDEX account
+// (Exchange's only error) means no bond to keep.
+type tradingGuard struct {
+	mgr *AssetsManager
+	w   *dcr.Asset
+}
+
+// tradingAccount is the account guarded on w: -1 with trading off or on
+// another wallet.
+func (g tradingGuard) tradingAccount() (int32, error) {
+	walletID, on, err := g.mgr.tradingWallet()
+	if err != nil || !on || walletID != g.w.GetWalletID() {
+		return -1, err
+	}
+	var acct int32 // written at turn-on before the marker, so a failed read refuses
+	if err := g.w.ReadUserConfigValue(tradingAccountKey, &acct); err != nil {
+		return -1, fmt.Errorf("reading the trading account: %w", err)
+	}
+	return acct, nil
+}
+
+func (g tradingGuard) CheckTickets(account uint32) error {
+	acct, err := g.tradingAccount()
+	if err != nil {
+		return err
+	}
+	if acct >= 0 && uint32(acct) == account {
+		return ErrTradingAccountTickets
+	}
+	return nil
+}
+
+func (g tradingGuard) CheckSend(account uint32, coinType cointype.CoinType, atoms int64) error {
+	acct, err := g.tradingAccount()
+	if err != nil || acct < 0 || uint32(acct) != account {
+		return err
+	}
+	g.mgr.dex.mu.Lock()
+	c := g.mgr.dex.core
+	g.mgr.dex.mu.Unlock()
+	if c == nil {
+		return ErrTradingNotRunning
+	}
+	if coinType.IsSKA() { // core funds and reserves only VAR
+		return nil
+	}
+	bal, err := c.AssetBalance(mon.BipID)
+	if err != nil {
+		return fmt.Errorf("reading the DEX's VAR balance: %w", err)
+	}
+	// A disabled account renews no bond: the way out when the server is gone.
+	// The reserve reported is capped at the available VAR, the rest is the
+	// deficit: both zero means core has set none.
+	if x, err := c.Exchange(vardexHosts[g.mgr.NetType()]); err == nil && !x.Disabled && bal.BondReserves+bal.ReservesDeficit == 0 {
+		if len(x.Assets) == 0 { // no server config: renewal and its bond asset are unknown
+			return ErrTradingNoServer
+		}
+		if x.Auth.TargetTier > 0 && x.Auth.BondAssetID == mon.BipID {
+			return ErrTradingNoBondReserve
+		}
+	}
+	if atoms > int64(bal.Available) {
+		return &TradingSendOverError{Available: int64(bal.Available)}
+	}
+	return nil
+}
+
+// setTradingGuard guards every wallet Skarb loads or creates: trading may be
+// turned on with any of them, and the guard reads that at each call.
+func (mgr *AssetsManager) setTradingGuard(wallet sharedW.Asset) {
+	if w, ok := wallet.(*dcr.Asset); ok {
+		w.SetTradingGuard(tradingGuard{mgr: mgr, w: w})
+	}
 }

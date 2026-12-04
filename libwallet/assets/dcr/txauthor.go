@@ -562,6 +562,49 @@ func (asset *Asset) Broadcast(privatePassphrase, transactionLabel string) (strin
 		return "", utils.TranslateError(err)
 	}
 
+	dcrw := asset.Internal().DCR
+	// A picked coin locked since the list was shown is refused before the
+	// guard, whose available VAR leaves that coin out and would refuse it for
+	// the amount instead.
+	for _, in := range unsignedTx.Tx.TxIn {
+		if dcrw.LockedOutpoint(&in.PreviousOutPoint.Hash, in.PreviousOutPoint.Index) {
+			return "", errors.New(utils.ErrCoinInUse)
+		}
+	}
+	srcAcct := asset.TxAuthoredInfo.sourceAccountNumber
+	if asset.tradingGuard != nil {
+		var atoms int64 // a VAR send's amount and fee together
+		if !asset.TxAuthoredInfo.coinType.IsSKA() {
+			atoms = int64(unsignedTx.TotalInput)
+			sendMax := false
+			for _, d := range asset.TxAuthoredInfo.destinations {
+				sendMax = sendMax || d.SendMax
+			}
+			// A Max send's recipient is its "change" output: all of it goes.
+			if unsignedTx.ChangeIndex >= 0 && !sendMax {
+				atoms -= unsignedTx.Tx.TxOut[unsignedTx.ChangeIndex].Value
+			}
+		}
+		if err := asset.tradingGuard.CheckSend(srcAcct, asset.TxAuthoredInfo.coinType, atoms); err != nil {
+			return "", err
+		}
+	}
+
+	// From the checks to the publish the inputs stay locked, so nothing else
+	// that funds from this wallet (the DEX client) selects them. A coin locked
+	// during the guard's call is refused too.
+	// shortcut: check and lock are two wallet calls, so a lock the DEX client
+	// takes between them is missed (and then undone by the deferred unlock);
+	// close it with a test-and-set lock in the wallet if it shows up.
+	for _, in := range unsignedTx.Tx.TxIn {
+		op := in.PreviousOutPoint
+		if dcrw.LockedOutpoint(&op.Hash, op.Index) {
+			return "", errors.New(utils.ErrCoinInUse)
+		}
+		dcrw.LockOutpoint(&op.Hash, op.Index)
+		defer dcrw.UnlockOutpoint(&op.Hash, op.Index)
+	}
+
 	if unsignedTx.ChangeIndex >= 0 {
 		unsignedTx.RandomizeChangePosition()
 	}
@@ -592,6 +635,16 @@ func (asset *Asset) Broadcast(privatePassphrase, transactionLabel string) (strin
 	if err != nil {
 		log.Error(err)
 		return "", errors.New(utils.ErrInvalidPassphrase)
+	}
+	// A whole-wallet unlock leaves an account with its own passphrase (the
+	// trading account) locked; the lock above relocks it with the rest, unless
+	// the wallet was already unlocked with no time limit (the ticket buyer):
+	// then it stays unlocked, as the DEX client keeps it anyway.
+	if own, err := dcrw.AccountHasPassphrase(ctx, srcAcct); err == nil && own {
+		if err := dcrw.UnlockAccount(ctx, srcAcct, []byte(privatePassphrase)); err != nil {
+			log.Error(err)
+			return "", errors.New(utils.ErrInvalidPassphrase)
+		}
 	}
 
 	var additionalPkScripts map[wire.OutPoint][]byte
@@ -651,6 +704,11 @@ func (asset *Asset) Broadcast(privatePassphrase, transactionLabel string) (strin
 	txHash, err := asset.Internal().DCR.PublishTransaction(ctx, &msgTx, n)
 	if err != nil {
 		log.Errorf("Broadcast: PublishTransaction failed hash=%s: %v", msgTx.TxHash(), err)
+		// An input spent since the build, as by the DEX client's split
+		// funding an order: refused as a locked pick is.
+		if errors.Is(err, errors.DoubleSpend) {
+			return "", errors.New(utils.ErrCoinInUse)
+		}
 		return "", utils.TranslateError(err)
 	}
 

@@ -512,7 +512,7 @@ func (pg *Page) HandleUserInteractions(gtx C) {
 			go pg.refreshTicketList()
 		}
 		if pg.stagedPurchaseErr != nil {
-			errModal := modal.NewErrorModal(pg.Load, values.StringF(values.StrTicketError, pg.stagedPurchaseErr), modal.DefaultClickFunc())
+			errModal := modal.NewErrorModal(pg.Load, values.StringF(values.StrTicketError, values.TranslateErr(pg.stagedPurchaseErr.Error())), modal.DefaultClickFunc())
 			pg.ParentWindow().ShowModal(errModal)
 			pg.stagedPurchaseErr = nil
 		}

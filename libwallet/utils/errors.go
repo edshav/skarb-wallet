@@ -27,6 +27,12 @@ const (
 	ErrStartupPassphraseInUse       = "startup_passphrase_trading"
 	ErrTradingStartupPIN            = "trading_startup_pin"
 	ErrTradingWalletUnusable        = "trading_wallet_unusable"
+	ErrCoinInUse                    = "coin_in_use"
+	ErrTradingAccountTickets        = "trading_account_tickets"
+	ErrTradingNotRunning            = "trading_not_running"
+	ErrTradingNoBondReserve         = "trading_no_bond_reserve"
+	ErrTradingNoServer              = "trading_no_server"
+	ErrTradingSendOver              = "trading_send_over" // followed by ":" and the available atoms
 	ErrNotConnected                 = "not_connected"
 	ErrExist                        = "exists"
 	ErrNotExist                     = "not_exists"

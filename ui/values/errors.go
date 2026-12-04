@@ -2,6 +2,7 @@ package values
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/monetarium/skarb-wallet/libwallet/utils"
@@ -26,6 +27,20 @@ func TranslateErr(errStr string) string {
 	case utils.ErrTradingWalletUnusable:
 		return String(StrTradingWalletUnusable)
 
+	case utils.ErrCoinInUse:
+		return String(StrCoinInUse)
+
+	case utils.ErrTradingAccountTickets:
+		return String(StrTradingAccountTickets)
+
+	case utils.ErrTradingNotRunning:
+		return String(StrTradingNotRunningSend)
+
+	case utils.ErrTradingNoBondReserve:
+		return String(StrTradingNoBondReserve)
+	case utils.ErrTradingNoServer:
+		return String(StrTradingNoServer)
+
 	case utils.ErrNotConnected:
 		return String(StrNotConnected)
 
@@ -33,6 +48,11 @@ func TranslateErr(errStr string) string {
 		return String(StrInsufficientFund)
 
 	default:
+		if atoms, ok := strings.CutPrefix(errStr, utils.ErrTradingSendOver+":"); ok {
+			if a, err := strconv.ParseInt(atoms, 10, 64); err == nil {
+				return StringF(StrTradingSendOver, strconv.FormatFloat(float64(a)/1e8, 'f', -1, 64)+" VAR")
+			}
+		}
 		if strings.Contains(errStr, "strconv.ParseFloat") {
 			return String((StrInvalidAmount))
 		}
