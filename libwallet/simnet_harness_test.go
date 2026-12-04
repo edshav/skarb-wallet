@@ -2,7 +2,8 @@
 
 // Simnet tests of the coin rules Skarb's wallet must share with the node.
 // They start a monetarium-node on simnet (coinbase maturity 16), mine to a key
-// the test holds, and sync a Skarb wallet to it over SPV.
+// the test holds, and sync a Skarb wallet to it over SPV. A test that needs
+// the chain past stake validation height adds a voting wallet synced over RPC.
 //
 //	SKARB_SIMNET_NODE=/path/to/monetarium-node go test -tags simnetharness -run TestSimnet -v ./libwallet/
 //
@@ -12,6 +13,7 @@ package libwallet_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
@@ -35,14 +37,18 @@ import (
 	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
 	"github.com/monetarium/monetarium-node/dcrec"
 	"github.com/monetarium/monetarium-node/dcrec/secp256k1"
+	"github.com/monetarium/monetarium-node/hdkeychain"
 	"github.com/monetarium/monetarium-node/txscript"
 	"github.com/monetarium/monetarium-node/txscript/sign"
 	"github.com/monetarium/monetarium-node/txscript/stdaddr"
 	"github.com/monetarium/monetarium-node/wire"
+	"github.com/monetarium/monetarium-wallet/chain"
 	"github.com/monetarium/monetarium-wallet/errors"
 	"github.com/monetarium/monetarium-wallet/p2p"
 	"github.com/monetarium/monetarium-wallet/spv"
 	"github.com/monetarium/monetarium-wallet/wallet"
+	_ "github.com/monetarium/monetarium-wallet/wallet/drivers/bdb"
+	"github.com/monetarium/monetarium-wallet/wallet/txrules"
 	"github.com/monetarium/monetarium-wallet/wallet/udb"
 	"github.com/monetarium/skarb-wallet/libwallet"
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
@@ -140,6 +146,10 @@ func tail(s string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
+// rpcClient bounds each call: past stake validation height generate waits for
+// votes, and would hang if none came.
+var rpcClient = &http.Client{Timeout: 2 * time.Minute}
+
 func (n *tNode) call(method string, params ...any) (json.RawMessage, error) {
 	if params == nil {
 		params = []any{}
@@ -147,7 +157,7 @@ func (n *tNode) call(method string, params ...any) (json.RawMessage, error) {
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "1.0", "id": 1, "method": method, "params": params})
 	req, _ := http.NewRequest("POST", n.rpcURL, bytes.NewReader(body))
 	req.SetBasicAuth("u", "p")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := rpcClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -340,6 +350,7 @@ func useWalletLog(t *testing.T, file string) {
 	spv.UseLogger(logger("MON-S"))
 	udb.UseLogger(logger("WLLT"))
 	wallet.UseLogger(logger("WALL"))
+	chain.UseLogger(logger("CHAIN"))
 }
 
 // newSkarbWallet creates a Skarb wallet on simnet and syncs it over SPV with
@@ -640,8 +651,9 @@ func TestSimnetDustTicket(t *testing.T) {
 }
 
 // fakeVSP answers the vspd API v3 calls a ticket purchase makes, with signed
-// replies. It quotes the fee it is told to, and hands each fee tx it is paid
-// to the node, as a VSP would once the ticket confirms.
+// replies. It quotes the fee its quote function gives for the ticket's split,
+// and hands each fee tx it is paid to the node, as a VSP would once the
+// ticket confirms.
 type fakeVSP struct {
 	t    *testing.T
 	n    *tNode
@@ -649,8 +661,11 @@ type fakeVSP struct {
 	pub  ed25519.PublicKey
 	priv ed25519.PrivateKey
 
-	mu     sync.Mutex
-	fee    int64
+	mu sync.Mutex
+	// quote is given the smallest split output the ticket does not spend:
+	// past stake validation height, with change well above it, the output
+	// the split carries for the fee. It is 0 when there is none.
+	quote  func(feeOut int64) int64
 	feeTx  map[string]*wire.MsgTx // by ticket hash
 	feeErr map[string]error       // the node's answer to the fee tx
 }
@@ -664,13 +679,25 @@ func newFakeVSP(t *testing.T, n *tNode) *fakeVSP {
 		feeTx: map[string]*wire.MsgTx{}, feeErr: map[string]error{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v3/vspinfo", func(w http.ResponseWriter, r *http.Request) {
+		// At simnet's ticket price a 2% estimate leaves the split's fee
+		// output dust, and the wallet then funds the fee from another coin.
 		v.reply(w, vspd.VspInfoResponse{APIVersions: []int64{3}, Timestamp: time.Now().Unix(),
-			PubKey: pub, FeePercentage: 2, Network: tParams.Name, VspdVersion: "test"})
+			PubKey: pub, FeePercentage: 100, Network: tParams.Name, VspdVersion: "test"})
 	})
 	mux.HandleFunc("/api/v3/feeaddress", func(w http.ResponseWriter, r *http.Request) {
 		body := v.body(r)
+		var req vspd.FeeAddressRequest
+		_ = json.Unmarshal(body, &req)
+		split, ticket := decodeTx(t, req.ParentHex), decodeTx(t, req.TicketHex)
+		var feeOut int64
+		for i, out := range split.TxOut {
+			if !spends(ticket, wire.OutPoint{Hash: split.TxHash(), Index: uint32(i)}) &&
+				(feeOut == 0 || out.Value < feeOut) {
+				feeOut = out.Value
+			}
+		}
 		v.mu.Lock()
-		fee := v.fee
+		fee := v.quote(feeOut)
 		v.mu.Unlock()
 		v.reply(w, vspd.FeeAddressResponse{Timestamp: time.Now().Unix(), FeeAddress: n.addr.String(),
 			FeeAmount: fee, Expiration: time.Now().Add(time.Hour).Unix(), Request: body})
@@ -679,11 +706,7 @@ func newFakeVSP(t *testing.T, n *tNode) *fakeVSP {
 		body := v.body(r)
 		var req vspd.PayFeeRequest
 		_ = json.Unmarshal(body, &req)
-		b, _ := hex.DecodeString(req.FeeTx)
-		tx := new(wire.MsgTx)
-		if err := tx.Deserialize(bytes.NewReader(b)); err != nil {
-			t.Errorf("payfee: %v", err)
-		}
+		tx := decodeTx(t, req.FeeTx)
 		_, err := n.call("sendrawtransaction", req.FeeTx)
 		if err != nil {
 			// A retry may post the same fee tx again; the node holding it is
@@ -717,6 +740,15 @@ func newFakeVSP(t *testing.T, n *tNode) *fakeVSP {
 	return v
 }
 
+func decodeTx(t *testing.T, s string) *wire.MsgTx {
+	b, _ := hex.DecodeString(s)
+	tx := new(wire.MsgTx)
+	if err := tx.Deserialize(bytes.NewReader(b)); err != nil {
+		t.Errorf("decode tx: %v", err)
+	}
+	return tx
+}
+
 func (v *fakeVSP) body(r *http.Request) []byte {
 	var buf bytes.Buffer
 	_, _ = buf.ReadFrom(r.Body)
@@ -729,10 +761,14 @@ func (v *fakeVSP) reply(w http.ResponseWriter, resp any) {
 	_, _ = w.Write(b)
 }
 
-func (v *fakeVSP) setFee(fee int64) {
+func (v *fakeVSP) setQuote(quote func(feeOut int64) int64) {
 	v.mu.Lock()
-	v.fee = fee
+	v.quote = quote
 	v.mu.Unlock()
+}
+
+func (v *fakeVSP) setFee(fee int64) {
+	v.setQuote(func(int64) int64 { return fee })
 }
 
 // paid returns the fee tx paid for a ticket and the node's answer to it.
@@ -812,4 +848,152 @@ func TestSimnetDustVSPFee(t *testing.T) {
 	if len(feeTx.TxOut) != 1 {
 		t.Fatalf("VSP fee tx %s has %d outputs, want the fee only", feeTx.TxHash(), len(feeTx.TxOut))
 	}
+}
+
+// tVoter is a wallet synced to the node over RPC that votes the tickets it
+// buys, so the chain can pass stake validation height. Skarb's own wallets
+// sync over SPV with voting off, and cannot.
+type tVoter struct {
+	w *wallet.Wallet
+	s *chain.Syncer
+}
+
+func newVoter(t *testing.T, n *tNode) *tVoter {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	db, err := wallet.CreateDB("bdb", filepath.Join(t.TempDir(), "wallet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := hdkeychain.GenerateSeed(hdkeychain.RecommendedSeedLen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := []byte("public")
+	if err := wallet.Create(ctx, db, pub, []byte(tPass), seed, tParams); err != nil {
+		t.Fatal(err)
+	}
+	w, err := wallet.Open(ctx, &wallet.Config{DB: db, PubPassphrase: pub, VotingEnabled: true,
+		GapLimit: 20, AccountGapLimit: wallet.DefaultAccountGapLimit, RelayFee: txrules.DefaultRelayFeePerKb,
+		Params: tParams})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Votes are signed as tickets win, so the wallet stays unlocked.
+	if err := w.Unlock(ctx, []byte(tPass), nil); err != nil {
+		t.Fatal(err)
+	}
+	s := chain.NewSyncer(w, &chain.RPCOptions{Address: strings.TrimPrefix(n.rpcURL, "http://"),
+		User: "u", Pass: "p", Insecure: true})
+	done := make(chan struct{})
+	go func() {
+		if err := s.Run(ctx); ctx.Err() == nil {
+			t.Errorf("voter syncer stopped: %v", err)
+		}
+		close(done)
+	}()
+	t.Cleanup(func() { cancel(); <-done; db.Close() })
+	v := &tVoter{w: w, s: s}
+	addr, err := w.NewExternalAddress(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.syncedTo(t, n)
+	n.mineTx(n.pay(addr.String(), 20e8, 0).TxHash().String())
+	return v
+}
+
+func (v *tVoter) syncedTo(t *testing.T, n *tNode) {
+	t.Helper()
+	tip := n.height()
+	// Synced turns true after the initial sync, which does not see blocks
+	// mined meanwhile, just before the syncer asks for block notifications.
+	waitFor(t, fmt.Sprintf("voter synced to %d", tip), 60*time.Second, func() bool {
+		synced, h := v.s.Synced(context.Background())
+		return synced && h >= tip
+	})
+}
+
+// mineTo mines to height. From where its tickets can mature in time to vote at
+// stake validation height, the voter buys tickets before each block: twice
+// the votes a block takes, within the fresh stake a block holds. It mines
+// until each split is in a block, as the next purchase spends its change.
+func (v *tVoter) mineTo(t *testing.T, n *tNode, height int32) {
+	t.Helper()
+	start := int32(tParams.StakeValidationHeight) - 2*int32(tParams.TicketMaturity)
+	for h := n.height(); h < height; h = n.height() {
+		if h < start {
+			n.mine(int(start - h))
+			continue
+		}
+		v.syncedTo(t, n)
+		nb, err := v.w.NetworkBackend()
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := v.w.PurchaseTickets(context.Background(), nb,
+			&wallet.PurchaseTicketsRequest{Count: 2 * int(tParams.TicketsPerBlock), MinConf: 1})
+		if err != nil {
+			t.Fatalf("voter tickets at height %d: %v", h, err)
+		}
+		n.mineTx(res.SplitTx.TxHash().String())
+	}
+}
+
+// TestSimnetDustVSPFeeSplit: past stake validation height the ticket's split
+// carries an output for the VSP fee, and the fee tx spends it, as on mainnet
+// and testnet. A fee tx whose change would be dustChange carries no change,
+// and the node accepts it.
+//
+// The VSP quotes against the split's fee output. A first purchase quotes half
+// of it, which leaves change, and measures the fee tx's miner fee; the second
+// quotes so that the change would be dustChange.
+func TestSimnetDustVSPFeeSplit(t *testing.T) {
+	n := startNode(t)
+	n.mine(int(tParams.CoinbaseMaturity) + 4)
+	voter := newVoter(t, n)
+	voter.mineTo(t, n, int32(tParams.StakeValidationHeight)+4)
+	v := newFakeVSP(t, n)
+
+	// buy buys a VSP ticket from a new wallet with one coin, much larger than
+	// the split's fee output, and returns the fee tx and the fee output it
+	// spends.
+	buy := func() (feeTx *wire.MsgTx, feeOut int64) {
+		t.Helper()
+		w := newSkarbWallet(t, n)
+		n.fund(t, w, 1e8, 0)
+		hashes, err := w.PurchaseTickets(0, 1, v.url, tPass, v.pub)
+		if err != nil {
+			t.Fatalf("VSP purchase: %v", err)
+		}
+		_, split := n.ticketAndSplit(t, hashes[0])
+		feeTx, err = v.paid(t, hashes[0])
+		if err != nil {
+			t.Fatalf("fee tx %s: the node rejects it: %v", feeTx.TxHash(), err)
+		}
+		in := feeTx.TxIn[0].PreviousOutPoint
+		if len(feeTx.TxIn) != 1 || in.Hash != split.TxHash() {
+			t.Fatalf("fee tx %s has %d inputs, want one output of split %s", feeTx.TxHash(),
+				len(feeTx.TxIn), split.TxHash())
+		}
+		return feeTx, split.TxOut[in.Index].Value
+	}
+
+	v.setQuote(func(feeOut int64) int64 { return feeOut / 2 })
+	cal, calOut := buy()
+	if len(cal.TxOut) != 2 {
+		t.Fatalf("calibration fee tx %s has %d outputs, want the fee and change", cal.TxHash(), len(cal.TxOut))
+	}
+	minerFee := calOut - cal.TxOut[0].Value - cal.TxOut[1].Value
+	t.Logf("calibration at height %d: fee output %d, miner fee %d", n.height(), calOut, minerFee)
+
+	v.setQuote(func(feeOut int64) int64 { return feeOut - minerFee - dustChange })
+	feeTx, feeOut := buy()
+	t.Logf("fee output %d, quote %d, would-be change %d", feeOut, feeTx.TxOut[0].Value,
+		feeOut-feeTx.TxOut[0].Value-minerFee)
+	noDust(t, "VSP fee tx", feeTx)
+	if len(feeTx.TxOut) != 1 {
+		t.Fatalf("VSP fee tx %s has %d outputs, want the fee only", feeTx.TxHash(), len(feeTx.TxOut))
+	}
+	n.mineTx(feeTx.TxHash().String())
 }
