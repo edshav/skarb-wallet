@@ -509,7 +509,25 @@ func (pg *AppSettingsPage) dangerZone() layout.Widget {
 	}
 }
 
+// wipeRefused shows why the wipe cannot run while trading data exists: it
+// would delete swap and bond refund data that only a reset checks first.
+func (pg *AppSettingsPage) wipeRefused() bool {
+	inUse, err := pg.AssetsManager.TradingDataInUse()
+	if err == nil && !inUse {
+		return false
+	}
+	text := values.String(values.StrTradingWipeRefused)
+	if err != nil {
+		text = err.Error()
+	}
+	pg.ParentWindow().ShowModal(modal.NewErrorModal(pg.Load, text, modal.DefaultClickFunc()))
+	return true
+}
+
 func (pg *AppSettingsPage) confirmWipeNetworkState() {
+	if pg.wipeRefused() {
+		return
+	}
 	netLabel := string(pg.AssetsManager.NetType())
 	confirm := modal.NewCustomModal(pg.Load).
 		Title(values.String(values.StrWipeNetworkState)).
@@ -529,6 +547,9 @@ func (pg *AppSettingsPage) confirmWipeNetworkState() {
 // relaunch Skarb manually — the gioui app loop is not built to bootstrap a
 // fresh AssetsManager mid-process.
 func (pg *AppSettingsPage) performWipeNetworkState() {
+	if pg.wipeRefused() {
+		return
+	}
 	rootDir := pg.AssetsManager.RootDir()
 	logDir := pg.AssetsManager.ParamLogDir()
 	netType := pg.AssetsManager.NetType()
