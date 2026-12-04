@@ -81,7 +81,9 @@ func (mgr *AssetsManager) TradingWalletID() int {
 // password, logs in, and creates the client's VAR wallet over the trading
 // account and a native wallet for each other coin the VARDEX server lists.
 // The refusals that need no DEX client come first, so a refused turn-on
-// leaves no DEX data, and so does a VARDEX server out of reach.
+// leaves no DEX data. A VARDEX server out of reach is found only after core
+// has started, so it leaves the trading account and an uninitialized DEX
+// database behind; a later turn-on reuses both.
 //
 // Trading counts as on once the VAR wallet exists. A turn-on cut short
 // before that, with the DEX client already initialized from this wallet's
