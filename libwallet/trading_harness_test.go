@@ -1596,8 +1596,13 @@ func TestResetBlockers(t *testing.T) {
 		x, err := h.core.Exchange(host)
 		return err == nil && x.ConnectionStatus != comms.Connected
 	})
+	// Core keeps the config it read, and refunds by it.
+	if b := h.blocked(t, "server lost"); b.ServerUnreached || len(b.Bonds) != 1 {
+		t.Errorf("server lost after it was reached: %+v, want the bond and no server line", b)
+	}
+	h = h.restart(t)
 	if b := h.blocked(t, "server out of reach"); !b.ServerUnreached || len(b.Bonds) != 1 {
-		t.Errorf("server out of reach: %+v, want the bond and the server named", b)
+		t.Errorf("server out of reach since the start: %+v, want the bond and the server named", b)
 	}
 	dexServer(t, true)
 	serverUp = true

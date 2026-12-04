@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"decred.org/dcrdex/client/comms"
 	"decred.org/dcrdex/client/core"
 	"decred.org/dcrdex/dex"
 	"github.com/asdine/storm"
@@ -206,7 +205,9 @@ func tradingBlockers(c *core.Core, appPW []byte, loggedIn bool, dexDir string) (
 				blocked.Bonds = append(blocked.Bonds, TradingBond{Symbol: coinSymbol(b.AssetID), Atoms: b.Amount, RefundAfter: time.Unix(int64(b.LockTime), 0)})
 			}
 		}
-		blocked.ServerUnreached = blocked.ServerUnreached || len(bonds) > 0 && !x.Disabled && x.ConnectionStatus != comms.Connected
+		// Core refunds bonds by the last server config it holds; with none,
+		// Exchange lists no bond assets.
+		blocked.ServerUnreached = blocked.ServerUnreached || len(bonds) > 0 && !x.Disabled && len(x.BondAssets) == 0
 	}
 	for _, assetID := range nativeWallets {
 		st := c.WalletState(assetID)
