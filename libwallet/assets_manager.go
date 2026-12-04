@@ -63,6 +63,9 @@ type AssetsManager struct {
 
 	toast *notification.Toast
 
+	// dex is the DEX client, which runs only with trading on.
+	dex dexState
+
 	NeedMigrate bool
 }
 
@@ -223,6 +226,9 @@ func (mgr *AssetsManager) Shutdown() {
 	log.Info("Shutting down libwallet")
 
 	mgr.shuttingDown <- true
+
+	// The DEX client uses the trading wallet, so it stops first.
+	mgr.stopDEX()
 
 	for _, wallet := range mgr.AllWallets() {
 		wallet.Shutdown()
