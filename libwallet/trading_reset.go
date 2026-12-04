@@ -246,6 +246,11 @@ func tradingBlockers(c *core.Core, appPW []byte, loggedIn bool, dexDir string) (
 // on, or a turn-on cut short after core was initialized. Settings' wipe of the
 // network's data is refused then: only a reset checks swaps and bonds first.
 func (mgr *AssetsManager) TradingDataInUse() (bool, error) {
+	// A turn-on running may initialize core, or be removing its data.
+	if !mgr.dex.turnOn.TryLock() {
+		return true, nil
+	}
+	defer mgr.dex.turnOn.Unlock()
 	var inUse bool
 	_, err := mgr.withDEX(func(c *core.Core) error {
 		inUse = c.IsInitialized()
