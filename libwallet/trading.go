@@ -145,8 +145,8 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 	defer func() {
 		if err != nil && mgr.TradingWalletID() == -1 {
 			mgr.stopCore(false)
-			// Core may have unlocked the account and does not lock it as it
-			// stops; an account already locked returns an error, ignored.
+			// Core locks its wallets as it stops; this covers a lock that
+			// failed there. An account already locked returns an error, ignored.
 			_ = dcrw.LockAccount(context.Background(), acct)
 		}
 	}()
