@@ -29,6 +29,7 @@ import (
 // vardexHosts is the VARDEX server of each network. Core takes its TLS
 // certificate from its CertStore. A network with none has no trading.
 var vardexHosts = map[utils.NetworkType]string{
+	utils.Testnet:    "vardex.testnet.monetarium.online:7232",
 	utils.Simulation: "127.0.0.1:17273", // monetarium-dex's simnet harness
 }
 

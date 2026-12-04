@@ -51,15 +51,15 @@ func TestTurnOnRefusedBeforeCore(t *testing.T) {
 		}
 	}
 
-	// No VARDEX server on testnet (nor on mainnet).
-	mgr, w := newMgr(utils.Testnet)
+	// No VARDEX server on mainnet yet.
+	mgr, w := newMgr(utils.Mainnet)
 	if err := mgr.SetStartupPassphrase(startup, sharedW.PassphraseTypePass); err != nil {
 		t.Fatal(err)
 	}
 	if mgr.TradingAvailable() {
-		t.Error("trading available on testnet")
+		t.Error("trading available on mainnet")
 	}
-	refused(mgr, "testnet", w.GetWalletID(), spend, startup, ErrTradingNotAvailable)
+	refused(mgr, "mainnet", w.GetWalletID(), spend, startup, ErrTradingNotAvailable)
 
 	mgr, w = newMgr(utils.Simulation)
 	if !mgr.TradingAvailable() {
@@ -91,6 +91,48 @@ func TestTurnOnRefusedBeforeCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused(mgr, "watch-only", wo.GetWalletID(), spend, startup, ErrWatchOnly)
+}
+
+// TestVARDEXHosts checks that the testnet and simnet VARDEX servers have
+// their self-signed TLS certificates in core's CertStore: core trusts only
+// the system's CAs and that certificate, so it refuses a server without one.
+func TestVARDEXHosts(t *testing.T) {
+	for _, net := range []utils.NetworkType{utils.Testnet, utils.Simulation} {
+		host := vardexHosts[net]
+		if host == "" {
+			t.Errorf("%s: no VARDEX server", net)
+		} else if core.CertStore[dexNets[net]][host] == nil {
+			t.Errorf("%s: no certificate for %s in core's CertStore", net, host)
+		}
+	}
+}
+
+// TestVARDEXTestnet reads the testnet VARDEX server's config over the
+// network, so it runs only with SKARB_VARDEX_TESTNET=1.
+func TestVARDEXTestnet(t *testing.T) {
+	if os.Getenv("SKARB_VARDEX_TESTNET") != "1" {
+		t.Skip("set SKARB_VARDEX_TESTNET=1 to reach the testnet VARDEX server")
+	}
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Testnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	if !mgr.TradingAvailable() {
+		t.Fatal("trading not available on testnet")
+	}
+	c, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	xc, err := c.GetDEXConfig(vardexHosts[utils.Testnet], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if xc.Markets["var_btc"] == nil {
+		t.Errorf("no var_btc market; markets %v", xc.Markets)
+	}
 }
 
 // TestTradingAccount checks the trading account's creation: a name another
