@@ -38,10 +38,24 @@ func tradingResetText(err error) string {
 			}
 		}
 		date := last.Local().Format(time.DateTime)
-		lines = append(lines, values.StringF(values.StrTradingResetBond, date))
+		// Renewal unknown without the server's config: turning it off is
+		// still named.
+		switch {
+		case blocked.Disabled:
+			lines = append(lines, values.StringF(values.StrTradingResetBondDisabled, date))
+		case blocked.Renewal || blocked.ServerUnreached:
+			lines = append(lines, values.StringF(values.StrTradingResetBond, date))
+		default:
+			lines = append(lines, values.StringF(values.StrTradingResetBondOff, date))
+		}
 		if blocked.ServerUnreached {
 			lines = append(lines, values.StringF(values.StrTradingResetServer, date))
 		}
+	}
+	// The bond line names turning renewal off, unless it is a disabled
+	// account's.
+	if blocked.Renewal && (len(blocked.Bonds) == 0 || blocked.Disabled) {
+		lines = append(lines, values.String(values.StrTradingResetRenewal))
 	}
 	for _, b := range blocked.Balances {
 		key := values.StrTradingResetBalance

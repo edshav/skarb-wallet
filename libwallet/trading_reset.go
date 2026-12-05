@@ -34,8 +34,8 @@ func (mgr *AssetsManager) CheckTradingReset(startupPass string) (dust []TradingC
 // synced (ErrTradingTurningOn), after a start that went on without trading
 // (ErrTradingNotRunning: no login, so no bond check), with a startup
 // passphrase core's login refuses, and while core has an order or a match
-// active, a bond not refunded, or a BTC or LTC balance it can send
-// (*TradingResetBlockedError), and, read logged out from core's database, an
+// active, a bond not refunded, bond renewal on, or a BTC or LTC balance it
+// can send (*TradingResetBlockedError), and, read logged out from core's database, an
 // active order of a coin whose wallet core did not open. A balance too small
 // to send is returned as dust, and a BTC or LTC wallet core created but did
 // not open is returned unread; both are deleted with the rest.
@@ -86,8 +86,10 @@ func (mgr *AssetsManager) resetTrading(startupPass string, del bool) (dust []Tra
 			return dust, err
 		}
 		// Logout refuses an active order at once and stops bond renewal, so
-		// the bonds read again after it stay all there are; a renewal under
-		// way as it runs may still store one.
+		// the bonds read again after it stay all there are. Renewal on was
+		// refused above; only a bond whose post was under way as renewal was
+		// turned off, or the account disabled, may still be stored after the
+		// read.
 		if err := c.Logout(); err != nil {
 			blocked := &TradingResetBlockedError{}
 			tradingActivity(c, blocked)
@@ -195,20 +197,29 @@ func tradingBlockers(c *core.Core, appPW []byte, loggedIn bool, dexDir string) (
 	}
 	// Every account core holds, not only this build's host: a bond of a
 	// host an older build used is lost with the data too.
+	enabledBonds := false
 	for host, x := range c.Exchanges() {
 		_, bonds, err := c.AccountExport(appPW, host)
 		if err != nil {
 			return nil, fmt.Errorf("reading the DEX's bonds: %w", err)
 		}
+		held := false // core keeps refunded bonds in the list
 		for _, b := range bonds {
 			if !b.Refunded {
+				held = true
 				blocked.Bonds = append(blocked.Bonds, TradingBond{Symbol: coinSymbol(b.AssetID), Atoms: b.Amount, RefundAfter: time.Unix(int64(b.LockTime), 0)})
 			}
 		}
 		// Core refunds bonds by the last server config it holds; with none,
 		// Exchange lists no bond assets.
-		blocked.ServerUnreached = blocked.ServerUnreached || len(bonds) > 0 && !x.Disabled && len(x.BondAssets) == 0
+		blocked.ServerUnreached = blocked.ServerUnreached || held && !x.Disabled && len(x.BondAssets) == 0
+		// Refused so that no bond core posts after resetTrading's read past
+		// Logout is deleted unstored. Core reads the tier from the server's
+		// config, which it keeps once it has it; until then it posts none.
+		blocked.Renewal = blocked.Renewal || !x.Disabled && x.Auth.TargetTier > 0
+		enabledBonds = enabledBonds || held && !x.Disabled
 	}
+	blocked.Disabled = !enabledBonds
 	for _, assetID := range nativeWallets {
 		st := c.WalletState(assetID)
 		if st == nil {
@@ -225,7 +236,10 @@ func tradingBlockers(c *core.Core, appPW []byte, loggedIn bool, dexDir string) (
 		if err != nil {
 			return nil, fmt.Errorf("reading the DEX's %s balance: %w", dex.BipIDSymbol(assetID), err)
 		}
-		total := bal.Available + bal.Immature + bal.Locked
+		// Renewal's reserve is in Locked: core sends none of it, and keeps it
+		// for a disabled account too, until renewal is turned off.
+		blocked.Renewal = blocked.Renewal || bal.BondReserves > 0
+		total := bal.Available + bal.Immature + bal.Locked - bal.BondReserves
 		if total == 0 {
 			continue
 		}
@@ -237,7 +251,7 @@ func tradingBlockers(c *core.Core, appPW []byte, loggedIn bool, dexDir string) (
 			blocked.Balances = append(blocked.Balances, TradingCoin{Symbol: coinSymbol(assetID), Atoms: total})
 		}
 	}
-	if blocked.Match || blocked.Booked || len(blocked.Bonds) > 0 || len(blocked.Balances) > 0 || len(blocked.NotOpened) > 0 {
+	if blocked.Match || blocked.Booked || len(blocked.Bonds) > 0 || blocked.Renewal || len(blocked.Balances) > 0 || len(blocked.NotOpened) > 0 {
 		return nil, blocked
 	}
 	return dust, nil

@@ -81,12 +81,20 @@ type TradingResetBlockedError struct {
 	// refund a bond: it has not reached the server since it started. With the
 	// account enabled, disabling it is a way out for the bonds too.
 	ServerUnreached bool
-	Balances        []TradingCoin // BTC and LTC balances core can send out
+	// Renewal: an enabled account has bond renewal on, so core may post a
+	// bond while the reset runs, or core holds a BTC or LTC reserve for
+	// renewal, which it does not send: turning renewal off is the way out,
+	// with or without a bond held.
+	Renewal bool
+	// Disabled: no enabled account holds a bond, so core refunds the bonds
+	// held without the server. It names nothing without Bonds.
+	Disabled bool
+	Balances []TradingCoin // BTC and LTC balances core can send out
 	// NotOpened: coins of the swaps in core's database whose wallet core did
 	// not open, so those swaps are not in its memory.
 	NotOpened []string
 }
 
 func (e *TradingResetBlockedError) Error() string {
-	return fmt.Sprintf("trading data in use: match %v, booked %v, %d bonds, %d balances, not opened %v", e.Match, e.Booked, len(e.Bonds), len(e.Balances), e.NotOpened)
+	return fmt.Sprintf("trading data in use: match %v, booked %v, %d bonds, renewal %v, disabled %v, server unreached %v, %d balances, not opened %v", e.Match, e.Booked, len(e.Bonds), e.Renewal, e.Disabled, e.ServerUnreached, len(e.Balances), e.NotOpened)
 }
