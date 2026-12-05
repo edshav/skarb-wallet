@@ -1090,13 +1090,20 @@ func TestSendBeforeServer(t *testing.T) {
 
 func btcCtl(t *testing.T, script string, args ...string) string {
 	t.Helper()
+	return nativeCtl(t, "btc", script, args...)
+}
+
+// nativeCtl runs one of the BTC or LTC harness's ctl scripts; chain is "btc"
+// or "ltc".
+func nativeCtl(t *testing.T, chain, script string, args ...string) string {
+	t.Helper()
 	home, _ := os.UserHomeDir()
-	cmd := exec.Command(filepath.Join(home, "dextest", "btc", "harness-ctl", script), args...)
+	cmd := exec.Command(filepath.Join(home, "dextest", chain, "harness-ctl", script), args...)
 	cmd.Dir = filepath.Dir(cmd.Path)
-	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(home, "dextest", "bin-btc")+":"+os.Getenv("PATH")) // the harness's bitcoin-cli
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(home, "dextest", "bin-"+chain)+":"+os.Getenv("PATH")) // the harness's bitcoin-cli or litecoin-cli
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("btc %s %v: %v: %s", script, args, err, out)
+		t.Fatalf("%s %s %v: %v: %s", chain, script, args, err, out)
 	}
 	return strings.TrimSpace(string(out))
 }
