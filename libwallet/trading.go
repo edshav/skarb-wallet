@@ -232,9 +232,14 @@ func createNativeWallets(c *core.Core, appPW []byte, listed map[uint32]*dex.Asse
 //
 // stage, if not nil, gets the login stage core reports, as a TradingStage*
 // value, from another goroutine.
-func (mgr *AssetsManager) StartTrading(startupPass string, stage func(string)) (err error) {
+func (mgr *AssetsManager) StartTrading(startupPass string, stage func(string)) error {
 	mgr.dex.turnOn.Lock()
 	defer mgr.dex.turnOn.Unlock()
+	return mgr.startTrading(startupPass, stage)
+}
+
+// startTrading is StartTrading, its caller holding the turn-on lock.
+func (mgr *AssetsManager) startTrading(startupPass string, stage func(string)) (err error) {
 	walletID, on, err := mgr.tradingWallet()
 	if err != nil || !on {
 		return err
@@ -276,13 +281,19 @@ func (mgr *AssetsManager) StartTrading(startupPass string, stage func(string)) (
 
 // openDEXWallets unlocks core's wallets after a login. Login unlocks only the
 // wallets its active orders need and, with a target tier set, the bond
-// asset's; a refund needs its own unlocked.
+// asset's; a refund needs its own unlocked. A BTC or LTC wallet that fails
+// to connect is left closed, as one core failed to load: trading runs without
+// it, and the reset applies the rules of a wallet that did not open.
 func openDEXWallets(c *core.Core, appPW []byte) error {
 	for _, assetID := range append([]uint32{mon.BipID}, nativeWallets...) {
 		if c.WalletState(assetID) == nil {
 			continue
 		}
 		if err := c.OpenWallet(assetID, appPW); err != nil {
+			if assetID != mon.BipID && notOpened(c.WalletState(assetID)) {
+				log.Errorf("The DEX's %s wallet did not connect: %v", dex.BipIDSymbol(assetID), err)
+				continue
+			}
 			if assetID == mon.BipID && errors.Is(err, werrors.Passphrase) {
 				err = fmt.Errorf("%w: %w", ErrTradingPasswordMismatch, err)
 			}

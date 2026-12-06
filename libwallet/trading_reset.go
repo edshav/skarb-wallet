@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"decred.org/dcrdex/client/core"
+	"decred.org/dcrdex/client/db"
+	"decred.org/dcrdex/client/db/bolt"
 	"decred.org/dcrdex/dex"
 	"github.com/asdine/storm"
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
@@ -35,10 +37,13 @@ func (mgr *AssetsManager) CheckTradingReset(startupPass string) (dust []TradingC
 // (ErrTradingNotRunning: no login, so no bond check), with a startup
 // passphrase core's login refuses, and while core has an order or a match
 // active, a bond not refunded, bond renewal on, or a BTC or LTC balance it
-// can send (*TradingResetBlockedError), and, read logged out from core's database, an
-// active order of a coin whose wallet core did not open. A balance too small
-// to send is returned as dust, and a BTC or LTC wallet core created but did
-// not open is returned unread; both are deleted with the rest.
+// can send (*TradingResetBlockedError), and an active order of a coin whose
+// wallet core did not open or connect (read logged out from core's database,
+// as core leaves an order out of memory when it did not load its wallet), and,
+// read after core stopped, a bond stored since; trading, if it was on, then
+// starts again. A balance too small to send is returned as dust, and a BTC or
+// LTC wallet core created but did not open or connect is returned unread; both
+// are deleted with the rest.
 func (mgr *AssetsManager) ResetTrading(startupPass string) error {
 	_, err := mgr.resetTrading(startupPass, true)
 	return err
@@ -86,13 +91,14 @@ func (mgr *AssetsManager) resetTrading(startupPass string, del bool) (dust []Tra
 			return dust, err
 		}
 		// Logout refuses an active order at once and stops bond renewal, so
-		// the bonds read again after it stay all there are. Renewal on was
-		// refused above; only a bond whose post was under way as renewal was
-		// turned off, or the account disabled, may still be stored after the
-		// read.
+		// the bonds read again after it stay all there are, but for a bond
+		// whose post was under way as renewal was turned off or the account
+		// disabled: core's database is read once more after core stops.
 		if err := c.Logout(); err != nil {
 			blocked := &TradingResetBlockedError{}
-			tradingActivity(c, blocked)
+			if err := tradingActivity(c, blocked); err != nil {
+				return nil, err
+			}
 			return nil, blocked
 		}
 		if _, err = tradingBlockers(c, appPW, false, mgr.dexDir()); err != nil {
@@ -110,7 +116,75 @@ func (mgr *AssetsManager) resetTrading(startupPass string, del bool) (dust []Tra
 		return dust, nil
 	}
 	mgr.stopCore(false)
-	return dust, mgr.deleteTradingData()
+	if resetCoreStopped != nil {
+		resetCoreStopped()
+	}
+	// Core stores a bond before it sends it, and closes its database before
+	// its Run returns, which stopCore waits for: a bond post after that fails
+	// to store and is not sent. A bond here is one a post under way stored
+	// after the read above. Trading, if it was on, starts again, so core
+	// refunds it after its lock time, an enabled account's posted first.
+	blocked, err := storedBonds(filepath.Join(mgr.dexDir(), "dexc.db"))
+	if err == nil && blocked == nil {
+		return dust, mgr.deleteTradingData()
+	}
+	if on {
+		if serr := mgr.startTrading(startupPass, nil); serr != nil {
+			log.Errorf("Starting trading again after the reset found a bond: %v", serr)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nil, blocked
+}
+
+// resetCoreStopped, when set, runs as a reset has stopped core, before it
+// reads core's database for bonds: a test stores a bond there.
+var resetCoreStopped func()
+
+// storedBonds reads the bonds not refunded in core's database, core stopped,
+// as tradingBlockers names them, without the server's config.
+func storedBonds(dbPath string) (*TradingResetBlockedError, error) {
+	d, err := bolt.NewDB(dbPath, dex.Disabled, bolt.Opts{})
+	if err != nil {
+		return nil, fmt.Errorf("opening the DEX's database: %w", err)
+	}
+	defer d.(*bolt.BoltDB).Close()
+	accts, err := d.Accounts()
+	if err != nil {
+		return nil, fmt.Errorf("reading the DEX's bonds: %w", err)
+	}
+	blocked := &TradingResetBlockedError{Disabled: true}
+	for _, a := range accts {
+		for _, b := range a.Bonds {
+			if !b.Refunded {
+				blocked.Bonds = append(blocked.Bonds, tradingBond(b))
+				blocked.Disabled = blocked.Disabled && a.Disabled
+			}
+		}
+		blocked.Renewal = blocked.Renewal || !a.Disabled && a.TargetTier > 0
+	}
+	if len(blocked.Bonds) == 0 {
+		return nil, nil
+	}
+	return blocked, nil
+}
+
+// tradingOffForBadWallet turns trading off when the trading wallet, which
+// failed to load, is deleted from the wallet list. Core's data stays, with
+// the swaps and bonds it holds.
+func (mgr *AssetsManager) tradingOffForBadWallet(walletID int) error {
+	mgr.dex.turnOn.Lock()
+	defer mgr.dex.turnOn.Unlock()
+	id, on, err := mgr.tradingWallet()
+	if err != nil || !on || id != walletID {
+		return err
+	}
+	if err := mgr.params.DB.Delete(appConfigBucketName, tradingWalletKey); err != nil && !errors.Is(err, storm.ErrNotFound) {
+		return fmt.Errorf("turning trading off: %w", err)
+	}
+	return nil
 }
 
 // deleteTradingData turns trading off, then deletes core's data: a stop
@@ -148,9 +222,7 @@ func storedSwaps(c *core.Core, blocked *TradingResetBlockedError) error {
 			for _, id := range []uint32{o.BaseID, o.QuoteID} {
 				if c.WalletState(id) == nil {
 					named = true
-					if sym := coinSymbol(id); !slices.Contains(blocked.NotOpened, sym) {
-						blocked.NotOpened = append(blocked.NotOpened, sym)
-					}
+					blocked.addNotOpened(id)
 				}
 			}
 			blocked.Booked = blocked.Booked || !named
@@ -161,23 +233,49 @@ func storedSwaps(c *core.Core, blocked *TradingResetBlockedError) error {
 
 func coinSymbol(assetID uint32) string { return strings.ToUpper(dex.BipIDSymbol(assetID)) }
 
+func tradingBond(b *db.Bond) TradingBond {
+	return TradingBond{Symbol: coinSymbol(b.AssetID), Atoms: b.Amount, RefundAfter: time.Unix(int64(b.LockTime), 0)}
+}
+
+// notOpened is whether core failed to load the wallet (nil) or to connect it:
+// StartTrading goes on without a BTC or LTC wallet in either case.
+func notOpened(st *core.WalletState) bool { return st == nil || !st.Running }
+
+// addNotOpened names a coin whose wallet did not open, once.
+func (e *TradingResetBlockedError) addNotOpened(assetID uint32) {
+	if sym := coinSymbol(assetID); !slices.Contains(e.NotOpened, sym) {
+		e.NotOpened = append(e.NotOpened, sym)
+	}
+}
+
 // tradingActivity marks blocked with core's orders: a match still active, or
 // else an order booked or placed. A booked order beside an active match is
-// named once the match is done.
-func tradingActivity(c *core.Core, blocked *TradingResetBlockedError) {
+// named once the match is done. Core loads an order whose BTC or LTC wallet
+// it holds but did not connect: that coin is named too, while core is active.
+// Core's active orders, not its markets, which it lists only with the
+// server's config.
+func tradingActivity(c *core.Core, blocked *TradingResetBlockedError) error {
 	if !c.Active() {
-		return
+		return nil
 	}
-	for _, x := range c.Exchanges() {
-		for _, mkt := range x.Markets {
-			for _, o := range mkt.Orders {
-				for _, m := range o.Matches {
-					blocked.Match = blocked.Match || m.Active
+	orders, _, err := c.ActiveOrders()
+	if err != nil {
+		return err
+	}
+	for _, ords := range orders {
+		for _, o := range ords {
+			for _, m := range o.Matches {
+				blocked.Match = blocked.Match || m.Active
+			}
+			for _, id := range []uint32{o.BaseID, o.QuoteID} {
+				if notOpened(c.WalletState(id)) {
+					blocked.addNotOpened(id)
 				}
 			}
 		}
 	}
 	blocked.Booked = !blocked.Match
+	return nil
 }
 
 // tradingBlockers reads what keeps the trading data from being deleted, and
@@ -186,12 +284,14 @@ func tradingActivity(c *core.Core, blocked *TradingResetBlockedError) {
 // swaps of a wallet core failed to load and so left out of memory.
 //
 // A BTC or LTC wallet core created (its folder is in dexDir) but has not
-// opened is returned with the dust, unread: the confirm says its balance
-// could not be read.
+// opened, or failed to connect, is returned with the dust, unread: the
+// confirm says its balance could not be read.
 func tradingBlockers(c *core.Core, appPW []byte, loggedIn bool, dexDir string) (dust []TradingCoin, err error) {
 	blocked := &TradingResetBlockedError{}
 	if loggedIn {
-		tradingActivity(c, blocked)
+		if err := tradingActivity(c, blocked); err != nil {
+			return nil, err
+		}
 	} else if err := storedSwaps(c, blocked); err != nil {
 		return nil, err
 	}
@@ -207,7 +307,7 @@ func tradingBlockers(c *core.Core, appPW []byte, loggedIn bool, dexDir string) (
 		for _, b := range bonds {
 			if !b.Refunded {
 				held = true
-				blocked.Bonds = append(blocked.Bonds, TradingBond{Symbol: coinSymbol(b.AssetID), Atoms: b.Amount, RefundAfter: time.Unix(int64(b.LockTime), 0)})
+				blocked.Bonds = append(blocked.Bonds, tradingBond(b))
 			}
 		}
 		// Core refunds bonds by the last server config it holds; with none,
@@ -222,7 +322,7 @@ func tradingBlockers(c *core.Core, appPW []byte, loggedIn bool, dexDir string) (
 	blocked.Disabled = !enabledBonds
 	for _, assetID := range nativeWallets {
 		st := c.WalletState(assetID)
-		if st == nil {
+		if notOpened(st) {
 			// Unsure (an error other than not there) counts as there.
 			if _, err := os.Stat(filepath.Join(dexDir, "assetdb", dex.BipIDSymbol(assetID))); !errors.Is(err, os.ErrNotExist) {
 				dust = append(dust, TradingCoin{Symbol: coinSymbol(assetID), Unread: true})

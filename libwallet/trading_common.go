@@ -90,8 +90,8 @@ type TradingResetBlockedError struct {
 	// held without the server. It names nothing without Bonds.
 	Disabled bool
 	Balances []TradingCoin // BTC and LTC balances core can send out
-	// NotOpened: coins of the swaps in core's database whose wallet core did
-	// not open, so those swaps are not in its memory.
+	// NotOpened: coins of core's active orders whose wallet core did not
+	// open, or holds but did not connect.
 	NotOpened []string
 }
 

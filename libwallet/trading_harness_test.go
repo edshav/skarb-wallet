@@ -1652,3 +1652,53 @@ func TestResetThenSwitch(t *testing.T) {
 		t.Errorf("core's seed after the switch is not the second wallet's (%v)", err)
 	}
 }
+
+// TestResetBrokenWalletOrder: two orders booked on VAR/BTC, then core's BTC
+// wallet broken (its database overwritten) and Skarb restarted. Trading
+// starts without that wallet, core loads the orders anyway, and the reset is
+// refused for them with the BTC wallet named, once, as one that did not open.
+func TestResetBrokenWalletOrder(t *testing.T) {
+	h := newTradingHarness(t)
+	h.postBond(t)
+	h.fund(t, 3, 0)
+	h.fund(t, 3, 0) // a coin for each order
+	h.settle(t)
+	// Two orders on BTC, so the coin is named once for both.
+	var ids []dex.Bytes
+	for _, rate := range []uint64{1_000_000, 1_100_000} {
+		o, err := h.core.Trade([]byte(hStartup), &core.TradeForm{
+			Host: vardexHosts[utils.Simulation], IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: rate,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Booked before the shutdown: an order still in its epoch is revoked
+		// when the server gets no preimage for it.
+		waitFor(t, "the order booked", time.Minute, func() bool {
+			ord, err := h.core.Order(o.ID)
+			return err == nil && ord.Status == order.OrderStatusBooked
+		})
+		ids = append(ids, o.ID)
+	}
+	shutdown(h.mgr)
+	walletDBs, _ := filepath.Glob(filepath.Join(h.mgr.dexDir(), "assetdb", "btc", "*", "wallet.db"))
+	if len(walletDBs) != 1 {
+		t.Fatalf("core's BTC wallet database: %v, want one", walletDBs)
+	}
+	if err := os.WriteFile(walletDBs[0], []byte("not a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h = h.restart(t)
+	// Leave no order booked for a client that is gone.
+	t.Cleanup(func() {
+		for _, id := range ids {
+			h.core.Cancel(id)
+		}
+	})
+	if st := h.core.WalletState(btc.BipID); st == nil || st.Running {
+		t.Fatalf("core's broken BTC wallet: %+v, want it held and not running", st)
+	}
+	if b := h.blocked(t, "order with core's BTC wallet broken"); !b.Booked || !slices.Equal(b.NotOpened, []string{"BTC"}) {
+		t.Errorf("order with core's BTC wallet broken: %+v, want the order and BTC named as not opened", b)
+	}
+}
