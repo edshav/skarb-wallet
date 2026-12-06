@@ -23,14 +23,19 @@ import (
 )
 
 // fundNative sends amt of a BTC or LTC harness's coin from its alpha wallet
-// to core's wallet of that coin, mined, and waits for core to see it.
+// to core's wallet of that coin, mined, and waits for core to see it. A fresh
+// SPV wallet syncs first: the regtest chains grow with every run.
 func (h *tradingHarness) fundNative(t *testing.T, assetID uint32, amt string) {
 	t.Helper()
+	chain := dex.BipIDSymbol(assetID)
+	waitFor(t, "core's "+chain+" wallet synced", 5*time.Minute, func() bool {
+		st := h.core.WalletState(assetID)
+		return st != nil && st.Synced
+	})
 	addr, err := h.core.NewDepositAddress(assetID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chain := dex.BipIDSymbol(assetID)
 	nativeCtl(t, chain, "alpha", "sendtoaddress", addr, amt)
 	nativeCtl(t, chain, "mine-alpha", "1")
 	waitFor(t, "core's "+chain+" funds", time.Minute, func() bool {
