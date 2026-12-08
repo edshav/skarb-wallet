@@ -365,6 +365,51 @@ func TestTurnOnResumes(t *testing.T) {
 	}
 }
 
+// TestStartFinishesNativeWallets: a turn-on cut short at the BTC wallet's
+// creation, after trading is marked on (a file where core keeps its BTC
+// wallet). No turn-on registers the account, so core holds no server
+// connection; a start after a restart still finishes the turn-on from the
+// server's config: it creates the BTC and LTC wallets.
+func TestStartFinishesNativeWallets(t *testing.T) {
+	mgr := newHarnessManager(t)
+	a := newSyncedWallet(t, mgr, "a")
+	blocker := filepath.Join(mgr.dexDir(), "assetdb", "btc")
+	if err := os.MkdirAll(filepath.Dir(blocker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err == nil || !strings.Contains(err.Error(), "btc wallet") {
+		t.Fatalf("turn-on with core's BTC folder blocked: %v, want the BTC wallet's creation failing", err)
+	}
+	if mgr.TradingWalletID() != a.GetWalletID() {
+		t.Fatalf("trading wallet %d after the cut, want %d: the cut must come after the mark", mgr.TradingWalletID(), a.GetWalletID())
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+
+	shutdown(mgr)
+	dir := filepath.Dir(mgr.params.RootDir) // RootDir is under the network's folder
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdown(mgr) })
+	if err := mgr.OpenWallets(hStartup); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.StartTrading(hStartup, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uint32{btc.BipID, ltc.BipID} {
+		if mgr.dex.core.WalletState(id) == nil {
+			t.Errorf("start after the cut: no %s wallet in core, want the turn-on finished", dex.BipIDSymbol(id))
+		}
+	}
+}
+
 // TestRefusedTurnOnLeavesNoBinding checks the case where core holds the first
 // wallet's VAR wallet but trading is not marked on (the mark was lost): a
 // turn-on with another wallet is refused, and the first wallet's turn-on then

@@ -3,22 +3,28 @@
 package libwallet
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"decred.org/dcrdex/client/asset/btc"
+	"decred.org/dcrdex/client/asset/ltc"
 	"decred.org/dcrdex/client/asset/mon"
 	"decred.org/dcrdex/client/core"
 	"decred.org/dcrdex/client/db"
 	"decred.org/dcrdex/client/db/bolt"
 	dbtest "decred.org/dcrdex/client/db/test"
 	"decred.org/dcrdex/dex"
+	"github.com/decred/slog"
 	"github.com/monetarium/monetarium-wallet/wallet"
 
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
@@ -101,15 +107,21 @@ func TestTurnOnRefusedBeforeCore(t *testing.T) {
 	refused(mgr, "watch-only", wo.GetWalletID(), spend, startup, ErrWatchOnly)
 }
 
+// noServer points the simnet VARDEX host where nothing listens, for a test
+// that must not reach the dex harness's server when it runs.
+func noServer(t *testing.T) {
+	host := vardexHosts[utils.Simulation]
+	vardexHosts[utils.Simulation] = "127.0.0.1:1"
+	t.Cleanup(func() { vardexHosts[utils.Simulation] = host })
+}
+
 // TestTurnOnServerOutOfReach: a turn-on refused because the VARDEX server is
 // out of reach removes the DEX data it made while core was uninitialized, so
 // no start or startup password change starts core for it, and keeps the data
 // of a turn-on cut short after core was initialized, which a turn-on resumes.
 func TestTurnOnServerOutOfReach(t *testing.T) {
 	const spend, startup = "spending pass", "startup pass"
-	host := vardexHosts[utils.Simulation]
-	vardexHosts[utils.Simulation] = "127.0.0.1:1" // nothing listens there
-	t.Cleanup(func() { vardexHosts[utils.Simulation] = host })
+	noServer(t)
 	dir := t.TempDir()
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
 	if err != nil {
@@ -499,6 +511,7 @@ func TestTradingWalletPassphraseChange(t *testing.T) {
 // a wrong startup passphrase does not, and another change repairs it.
 func TestStartTradingPasswordMismatch(t *testing.T) {
 	const spend, spend2, spend3, startup = "spending pass", "new pass", "third pass", "startup pass"
+	noServer(t) // started by hand, with no BTC or LTC wallet
 	dir := t.TempDir()
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
 	if err != nil {
@@ -577,6 +590,10 @@ func TestStartTradingPasswordMismatch(t *testing.T) {
 // through it.
 func TestResetTrading(t *testing.T) {
 	const spend, startup = "spending pass", "startup pass"
+	// Started by hand with trading on: a start that reaches the server
+	// would create BTC and LTC wallets, and the reset's checks would be
+	// refused until they synced.
+	noServer(t)
 	dir := t.TempDir()
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
 	if err != nil {
@@ -1175,11 +1192,114 @@ func TestStoredBonds(t *testing.T) {
 	}
 }
 
+// TestStartReadsConfigForMissingWallet: a start with trading on and no
+// account reads the server's config, which it has no connection for, only
+// when core lacks its BTC or LTC wallet, and logs a read that fails. The
+// VARDEX host is a listener that counts connections and answers none.
+func TestStartReadsConfigForMissingWallet(t *testing.T) {
+	const spend, startup = "spending pass", "startup pass"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	var dials atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			conn.Close()
+		}
+	}()
+	host := vardexHosts[utils.Simulation]
+	vardexHosts[utils.Simulation] = ln.Addr().String()
+	t.Cleanup(func() { vardexHosts[utils.Simulation] = host })
+	var logged bytes.Buffer
+	prev := log
+	UseLogger(slog.NewBackend(&logged).Logger("TEST"))
+	t.Cleanup(func() { UseLogger(prev) })
+
+	for _, tc := range []struct {
+		name string
+		held []uint32
+		dial bool
+	}{
+		{"none held", nil, true},
+		{"btc held", []uint32{btc.BipID}, true},
+		{"ltc held", []uint32{ltc.BipID}, true},
+		{"both held", []uint32{btc.BipID, ltc.BipID}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(mgr.Shutdown)
+			a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := a.(*dcr.Asset)
+			acct, err := tradingAccount(w, spend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dcrw := w.Internal().DCR
+			mon.SetHostWallet(dcrw, hostSyncer{dcrw}, acct)
+			c, err := mgr.startDEX()
+			if err != nil {
+				t.Fatal(err)
+			}
+			appPW := []byte(startup)
+			if _, err := c.InitializeClient(appPW, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Login(appPW); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.CreateWallet(appPW, []byte(spend), &core.WalletForm{AssetID: mon.BipID, Type: mon.WalletTypeHost, Config: map[string]string{}}); err != nil {
+				t.Fatal(err)
+			}
+			listed := map[uint32]*dex.Asset{}
+			for _, id := range tc.held {
+				listed[id] = &dex.Asset{}
+			}
+			if err := createNativeWallets(c, appPW, listed); err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
+				t.Fatal(err)
+			}
+			mgr.stopCore(false)
+
+			dials.Store(0)
+			logged.Reset()
+			if err := mgr.StartTrading(startup, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := dials.Load() > 0; got != tc.dial {
+				t.Errorf("start with %v held: server contacted %v, want %v", tc.held, got, tc.dial)
+			}
+			if got := strings.Contains(logged.String(), "Reading the VARDEX server's config"); got != tc.dial {
+				t.Errorf("start with %v held: the failed config read logged %v, want %v", tc.held, got, tc.dial)
+			}
+		})
+	}
+}
+
 // TestBrokenNativeWallet: a BTC wallet core holds but cannot connect, its
 // database damaged, counts as one that did not open. Trading starts without
 // it, and the reset names it unread and goes ahead.
 func TestBrokenNativeWallet(t *testing.T) {
 	const spend, startup = "spending pass", "startup pass"
+	// Started by hand with trading on and a BTC wallet: a start that
+	// reaches the server would create an LTC wallet, and the reset's checks
+	// would be refused until it synced.
+	noServer(t)
 	dir := t.TempDir()
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
 	if err != nil {

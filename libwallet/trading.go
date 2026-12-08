@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"decred.org/dcrdex/client/asset/btc"
@@ -228,7 +229,9 @@ func createNativeWallets(c *core.Core, appPW []byte, listed map[uint32]*dex.Asse
 // it hands core the trading wallet, starts core, logs in and unlocks each
 // wallet core holds; the wallet pages wait for it, and on an error core
 // stops. It then creates any native wallet a turn-on cut short left out,
-// when the server's config is at hand, without failing on it.
+// without failing on it: from core's account connection, or else from the
+// server's config read without an account, which waits on the server (up to
+// core's response timeout when the server does not answer).
 //
 // stage, if not nil, gets the login stage core reports, as a TradingStage*
 // value, from another goroutine.
@@ -271,10 +274,22 @@ func (mgr *AssetsManager) startTrading(startupPass string, stage func(string)) (
 	if err := openDEXWallets(c, appPW); err != nil {
 		return err
 	}
-	if x, xerr := c.Exchange(vardexHosts[mgr.NetType()]); xerr == nil {
-		if werr := createNativeWallets(c, appPW, x.Assets); werr != nil {
-			log.Errorf("Finishing the DEX's wallets: %v", werr)
-		}
+	// Nothing to finish: no server contact, as an account that was never
+	// registered would need a connection for it.
+	if !slices.ContainsFunc(nativeWallets, func(id uint32) bool { return c.WalletState(id) == nil }) {
+		return nil
+	}
+	host := vardexHosts[mgr.NetType()]
+	x, xerr := c.Exchange(host)
+	if xerr != nil {
+		// No turn-on registers the account, so core may hold no connection
+		// to the server: the config needs none.
+		x, xerr = c.GetDEXConfig(host, nil)
+	}
+	if xerr != nil {
+		log.Errorf("Reading the VARDEX server's config to finish the DEX's wallets: %v", xerr)
+	} else if werr := createNativeWallets(c, appPW, x.Assets); werr != nil {
+		log.Errorf("Finishing the DEX's wallets: %v", werr)
 	}
 	return nil
 }
