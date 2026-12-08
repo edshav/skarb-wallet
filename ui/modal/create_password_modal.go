@@ -192,6 +192,12 @@ func (cm *CreatePasswordModal) SetPasswordTitleVisibility(show bool) {
 	cm.passwordEditor.IsTitleLabel = show
 }
 
+// AlwaysShowPasswordHint keeps the password field's hint shown while the
+// field is focused and empty: with its title hidden, nothing else names it.
+func (cm *CreatePasswordModal) AlwaysShowPasswordHint() {
+	cm.passwordEditor.AlwaysShowHint()
+}
+
 func (cm *CreatePasswordModal) UseCustomWidget(layout layout.Widget) *CreatePasswordModal {
 	cm.customWidget = layout
 	return cm
