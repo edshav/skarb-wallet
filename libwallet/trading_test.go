@@ -1013,7 +1013,6 @@ func TestDeleteBadTradingWallet(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		a.Shutdown()
 		mgr.markWalletBad(a)
 		ids = append(ids, a.GetWalletID())
 	}
