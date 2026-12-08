@@ -912,6 +912,31 @@ func formatDEXSeedAsString(seed dex.Bytes) string {
 }
 
 func ChangeNetworkType(load *load.Load, windowNav app.WindowNavigator, newNetType string) {
+	newNet := libutils.ToNetworkType(newNetType)
+	switchNetwork := func() {
+		newAssetsManager, err := load.ChangeAssetsManagerNetwork(newNet)
+		if err != nil {
+			errorModal := modal.NewErrorModal(load, err.Error(), modal.DefaultClickFunc())
+			windowNav.ShowModal(errorModal)
+		} else {
+			// Complete the network switch in the background. The current
+			// network's DEX client stops there, in its AssetsManager's
+			// Shutdown, before the start page starts the new network's.
+			go load.ChangeAssetsManager(newAssetsManager, windowNav)
+		}
+	}
+	// With an active match the warning is the confirmation, before the new
+	// network's AssetsManager is built; a match made while the restart
+	// confirm shows gets the warning at its Yes.
+	warnOrSwitch := func() {
+		if components.ShowSwapWarning(load, windowNav, components.WarnNetworkSwitch, newNet, switchNetwork) == nil {
+			switchNetwork()
+		}
+	}
+	if components.ShowSwapWarning(load, windowNav, components.WarnNetworkSwitch, newNet, switchNetwork) != nil {
+		return
+	}
+
 	modalTitle := values.String(values.StrSwitchToTestnet)
 	if newNetType == string(libutils.Mainnet) {
 		modalTitle = values.String(values.StrSwitchToMainnet)
@@ -924,14 +949,7 @@ func ChangeNetworkType(load *load.Load, windowNav app.WindowNavigator, newNetTyp
 		SetPositiveButtonText(values.String(values.StrYes)).
 		SetNegativeButtonText(values.String(values.StrCancel)).
 		SetPositiveButtonCallback(func(_ bool, _ *modal.InfoModal) bool {
-			newAssetsManager, err := load.ChangeAssetsManagerNetwork(libutils.ToNetworkType(newNetType))
-			if err != nil {
-				errorModal := modal.NewErrorModal(load, err.Error(), modal.DefaultClickFunc())
-				windowNav.ShowModal(errorModal)
-			} else {
-				// Complete the network switch in the background.
-				go load.ChangeAssetsManager(newAssetsManager, windowNav)
-			}
+			warnOrSwitch()
 			return true
 		})
 	windowNav.ShowModal(confirmNetworkSwitchModal)
