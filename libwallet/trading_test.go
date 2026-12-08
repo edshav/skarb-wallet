@@ -512,6 +512,211 @@ func TestStartTradingPasswordMismatch(t *testing.T) {
 	}
 }
 
+// TestResetTrading checks the reset of the trading data in each state core's
+// data can be in, without a VARDEX server, and the trading wallet's delete
+// through it.
+func TestResetTrading(t *testing.T) {
+	const spend, startup = "spending pass", "startup pass"
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := a.(*dcr.Asset)
+	dcrw := w.Internal().DCR
+	appPW := []byte(startup)
+	data := func(what string, want bool) {
+		t.Helper()
+		if _, err := os.Stat(mgr.dexDir()); (err == nil) != want {
+			t.Errorf("%s: DEX data there %v, want %v", what, err == nil, want)
+		}
+	}
+	inUse := func(what string, want bool) {
+		t.Helper()
+		if got, err := mgr.TradingDataInUse(); err != nil || got != want {
+			t.Errorf("%s: trading data in use %v (%v), want %v", what, got, err, want)
+		}
+	}
+
+	// No DEX data.
+	if dust, err := mgr.CheckTradingReset("any"); err != nil || dust != nil {
+		t.Errorf("check with no DEX data: %v, %v", dust, err)
+	}
+	data("check with no DEX data", false)
+	if err := mgr.ResetTrading("any"); err != nil {
+		t.Errorf("reset with no DEX folder: %v", err)
+	}
+	// A folder with no database in it, such as BTC and LTC wallets left
+	// behind, goes with the reset.
+	if err := os.MkdirAll(filepath.Join(mgr.dexDir(), "assetdb"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ResetTrading("any"); err != nil {
+		t.Errorf("reset with no DEX data: %v", err)
+	}
+	if _, err := os.Stat(mgr.dexDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("reset with no DEX database left its folder: %v", err)
+	}
+	inUse("no DEX data", false)
+
+	// A database without credentials, as a VARDEX server out of reach at
+	// turn-on leaves: deleted with no login.
+	if _, err := mgr.startDEX(); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	inUse("no credentials", false)
+	if _, err := mgr.CheckTradingReset("wrong"); err != nil {
+		t.Errorf("check of a database without credentials: %v", err)
+	}
+	data("check of a database without credentials", true)
+	if err := mgr.ResetTrading("wrong"); err != nil {
+		t.Errorf("reset of a database without credentials: %v", err)
+	}
+	data("reset of a database without credentials", false)
+
+	// A turn-on cut short after core was initialized.
+	acct, err := tradingAccount(w, spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mon.SetHostWallet(dcrw, hostSyncer{dcrw}, acct)
+	c, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.InitializeClient(appPW, nil); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	inUse("turn-on cut short", true)
+	if _, err := mgr.CheckTradingReset("wrong"); err == nil {
+		t.Error("check with a wrong startup passphrase passed")
+	}
+	if _, err := mgr.CheckTradingReset(startup); err != nil {
+		t.Errorf("check of a turn-on cut short: %v", err)
+	}
+	if mgr.dex.core != nil {
+		t.Error("the checks left the core they started running")
+	}
+	if err := mgr.ResetTrading("wrong"); err == nil {
+		t.Error("reset with a wrong startup passphrase passed")
+	}
+	if mgr.dex.core != nil {
+		t.Error("a failed reset left the core it started running")
+	}
+	data("reset with a wrong startup passphrase", true)
+	mgr.dex.turnOn.Lock()
+	if err := mgr.ResetTrading(startup); !errors.Is(err, ErrTradingTurningOn) {
+		t.Errorf("reset during a turn-on: %v, want %v", err, ErrTradingTurningOn)
+	}
+	// The wallet a turn-on is setting up is not marked yet: its delete
+	// waits too.
+	if err := mgr.DeleteWallet(w.GetWalletID(), spend, ""); !errors.Is(err, ErrTradingTurningOn) || mgr.WalletWithID(w.GetWalletID()) == nil {
+		t.Errorf("delete during a turn-on: %v, want %v", err, ErrTradingTurningOn)
+	}
+	mgr.dex.turnOn.Unlock()
+	data("reset during a turn-on", true)
+	if err := mgr.ResetTrading(startup); err != nil {
+		t.Errorf("reset of a turn-on cut short: %v", err)
+	}
+	data("reset of a turn-on cut short", false)
+	inUse("after the reset", false)
+	if got := w.ReadInt32ConfigValueForKey(tradingAccountKey, -1); got != int32(acct) {
+		t.Errorf("trading account after the reset %d, want %d", got, acct)
+	}
+
+	// Trading on.
+	if c, err = mgr.startDEX(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.InitializeClient(appPW, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Login(appPW); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CreateWallet(appPW, []byte(spend), &core.WalletForm{AssetID: mon.BipID, Type: mon.WalletTypeHost, Config: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	// After a start that went on without trading: no login, so no bond check.
+	if err := mgr.ResetTrading(startup); !errors.Is(err, ErrTradingNotRunning) {
+		t.Errorf("reset without trading running: %v, want %v", err, ErrTradingNotRunning)
+	}
+	if err := mgr.DeleteWallet(w.GetWalletID(), spend, startup); !errors.Is(err, ErrTradingNotRunning) {
+		t.Errorf("delete without trading running: %v, want %v", err, ErrTradingNotRunning)
+	}
+	data("reset without trading running", true)
+	if err := mgr.StartTrading(startup, nil); err != nil {
+		t.Fatal(err)
+	}
+	if dust, err := mgr.CheckTradingReset(startup); err != nil || dust != nil {
+		t.Errorf("check with trading on: %v, %v", dust, err)
+	}
+	// A BTC wallet core created, its folder there, but did not open.
+	if err := os.MkdirAll(filepath.Join(mgr.dexDir(), "assetdb", "btc"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if dust, err := mgr.CheckTradingReset(startup); err != nil || len(dust) != 1 || dust[0] != (TradingCoin{Symbol: "BTC", Unread: true}) {
+		t.Errorf("check with a BTC wallet core did not open: %v, %v; want it unread", dust, err)
+	}
+	if mgr.dex.core == nil {
+		t.Error("core stopped by a check")
+	} else if st := mgr.dex.core.WalletState(mon.BipID); st == nil || !st.Open {
+		t.Error("a check logged core out: its VAR wallet is locked")
+	}
+	other, err := mgr.CreateNewDCRWallet("other", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.DeleteWallet(other.GetWalletID(), spend, ""); err != nil {
+		t.Errorf("delete of another wallet: %v", err)
+	}
+	data("delete of another wallet", true)
+	if err := mgr.DeleteWallet(w.GetWalletID(), "wrong", startup); err == nil {
+		t.Error("delete with a wrong spending passphrase passed")
+	}
+	// The wallet's delete takes the passphrase as typed: a trailing space
+	// the reset's check let through would reset, then fail the delete.
+	if err := mgr.DeleteWallet(w.GetWalletID(), spend+" ", startup); err == nil {
+		t.Error("delete with a trailing space passed")
+	}
+	data("delete with a trailing space", true)
+	if err := mgr.DeleteWallet(w.GetWalletID(), spend, "wrong"); err == nil {
+		t.Error("delete with a wrong startup passphrase passed")
+	}
+	if !w.IsLocked() {
+		t.Error("a refused delete left the wallet unlocked")
+	}
+	data("refused deletes", true)
+	if mgr.TradingWalletID() != w.GetWalletID() || mgr.WalletWithID(w.GetWalletID()) == nil {
+		t.Fatal("refused deletes changed the trading wallet")
+	}
+	// What a removal stopped midway left behind goes with the next one.
+	if err := os.MkdirAll(mgr.dexDir()+".deleted-1", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.DeleteWallet(w.GetWalletID(), spend, startup); err != nil {
+		t.Fatalf("delete of the trading wallet: %v", err)
+	}
+	data("delete of the trading wallet", false)
+	if mgr.TradingWalletID() != -1 || mgr.dex.core != nil || mgr.WalletWithID(w.GetWalletID()) != nil {
+		t.Error("trading wallet, core or wallet left after the delete")
+	}
+	if left, _ := filepath.Glob(mgr.dexDir() + ".deleted-*"); len(left) > 0 {
+		t.Errorf("deleted DEX data left at %v", left)
+	}
+}
+
 // TestStartTradingOff checks a start with trading off: no DEX client, no DEX
 // data.
 func TestStartTradingOff(t *testing.T) {

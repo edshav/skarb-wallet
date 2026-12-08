@@ -40,3 +40,15 @@ func (mgr *AssetsManager) guardStartupChange(oldPass, newPass string, newType in
 }
 
 func (mgr *AssetsManager) setTradingGuard(wallet sharedW.Asset) {}
+
+func (mgr *AssetsManager) CheckTradingReset(startupPass string) ([]TradingCoin, error) {
+	return nil, nil
+}
+
+func (mgr *AssetsManager) ResetTrading(startupPass string) error { return nil }
+
+func (mgr *AssetsManager) TradingDataInUse() (bool, error) { return false, nil }
+
+func (mgr *AssetsManager) resetForDelete(walletID int, privPass, startupPass string) error {
+	return nil
+}

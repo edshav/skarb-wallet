@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/monetarium/skarb-wallet/libwallet/utils"
 )
@@ -53,4 +54,38 @@ type TradingSendOverError struct {
 
 func (e *TradingSendOverError) Error() string {
 	return fmt.Sprintf("%s:%d", utils.ErrTradingSendOver, e.Available)
+}
+
+// TradingCoin is an amount of one coin core holds.
+type TradingCoin struct {
+	Symbol string // upper case: VAR, BTC, LTC
+	Atoms  uint64
+	// Unread: core has not opened the wallet, so its balance is not known.
+	Unread bool
+}
+
+// TradingBond is a bond not refunded yet.
+type TradingBond struct {
+	Symbol      string
+	Atoms       uint64
+	RefundAfter time.Time // its lock time: core refunds it at its first check after
+}
+
+// TradingResetBlockedError refuses a reset of the trading data, or the delete
+// of the trading wallet, naming each blocker.
+type TradingResetBlockedError struct {
+	Match  bool // a match core still swaps, redeems or refunds
+	Booked bool // an order booked or placed, with no match active
+	Bonds  []TradingBond
+	// ServerUnreached: the VARDEX server is not connected and the account is
+	// enabled, so disabling the account is a way out for the bonds too.
+	ServerUnreached bool
+	Balances        []TradingCoin // BTC and LTC balances core can send out
+	// NotOpened: coins of the swaps in core's database whose wallet core did
+	// not open, so those swaps are not in its memory.
+	NotOpened []string
+}
+
+func (e *TradingResetBlockedError) Error() string {
+	return fmt.Sprintf("trading data in use: match %v, booked %v, %d bonds, %d balances, not opened %v", e.Match, e.Booked, len(e.Bonds), len(e.Balances), e.NotOpened)
 }
