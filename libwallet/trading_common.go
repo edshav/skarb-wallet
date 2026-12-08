@@ -111,8 +111,13 @@ type TradingResetBlockedError struct {
 	// NotOpened: coins of core's active orders whose wallet core did not
 	// open, or holds but did not connect.
 	NotOpened []string
+	// Syncing: with trading off, core's BTC or LTC wallet has not synced, so
+	// the check cannot read its balance yet; core keeps running for it,
+	// unless the refusal also lists an order or a match.
+	// With trading on that refusal is ErrTradingTurningOn alone.
+	Syncing bool
 }
 
 func (e *TradingResetBlockedError) Error() string {
-	return fmt.Sprintf("trading data in use: match %v, booked %v, %d bonds, renewal %v, disabled %v, server unreached %v, %d balances, not opened %v", e.Match, e.Booked, len(e.Bonds), e.Renewal, e.Disabled, e.ServerUnreached, len(e.Balances), e.NotOpened)
+	return fmt.Sprintf("trading data in use: match %v, booked %v, %d bonds, renewal %v, disabled %v, server unreached %v, %d balances, not opened %v, syncing %v", e.Match, e.Booked, len(e.Bonds), e.Renewal, e.Disabled, e.ServerUnreached, len(e.Balances), e.NotOpened, e.Syncing)
 }

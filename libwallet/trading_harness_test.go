@@ -28,6 +28,7 @@ import (
 	"decred.org/dcrdex/client/asset/mon"
 	"decred.org/dcrdex/client/comms"
 	"decred.org/dcrdex/client/core"
+	"decred.org/dcrdex/client/db/bolt"
 	"decred.org/dcrdex/dex"
 	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
 	"github.com/monetarium/monetarium-node/cointype"
@@ -1665,6 +1666,156 @@ func TestResetThenSwitch(t *testing.T) {
 	if got, err := h.mgr.dex.core.ExportSeed([]byte(hStartup)); err != nil || got != want {
 		t.Errorf("core's seed after the switch is not the second wallet's (%v)", err)
 	}
+}
+
+// TestTurnOnStopsResetCore: trading off with core's data kept, as the bad
+// trading wallet's delete leaves it, Skarb restarted, and core running with
+// no VAR wallet, as a reset's wait keeps it. A turn-on of the trading wallet,
+// restored, stops that core and starts its own, with the VAR wallet on the
+// trading account, and the wallet no longer reads as deleted.
+func TestTurnOnStopsResetCore(t *testing.T) {
+	h := newTradingHarness(t)
+	if err := h.mgr.tradingOffForBadWallet(h.w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	shutdown(h.mgr)
+	dir := filepath.Dir(h.mgr.params.RootDir) // RootDir is under the network's folder
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdown(mgr) })
+	if err := mgr.OpenWallets(hStartup); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := mgr.TradingWalletDeleted(); !deleted || err != nil {
+		t.Fatalf("after the delete and a restart: deleted %v, %v; want true", deleted, err)
+	}
+	mon.SetHostWallet(nil, nil, 0)
+	running, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := mgr.WalletWithID(h.w.GetWalletID()).(*dcr.Asset)
+	w.SaveUserConfigValue(sharedW.SpvPersistentPeerAddressesConfigKey, "127.0.0.1:19660;127.0.0.1:19670")
+	if err := w.SpvSync(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the restarted wallet synced", 2*time.Minute, func() bool { return w.IsSynced() })
+	if err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup, nil); err != nil {
+		t.Fatalf("turn-on with core running: %v", err)
+	}
+	if mgr.dex.core == running {
+		t.Error("the turn-on kept the running core, want its own")
+	}
+	if st := mgr.dex.core.WalletState(mon.BipID); st == nil || !st.Running {
+		t.Errorf("core's VAR wallet after the turn-on: %+v, want it running", st)
+	}
+	if deleted, err := mgr.TradingWalletDeleted(); deleted || err != nil {
+		t.Errorf("after the turn-on: deleted %v, %v; want false", deleted, err)
+	}
+}
+
+// TestTradingOffReset: a bond posted and an order on VAR/BTC in core's
+// database as booked, then the trading wallet deleted after it failed to
+// load, core's data kept, and Skarb restarted: trading off. A reset check,
+// core's BTC wallet held as not synced, lists the bond, the order (its VAR
+// wallet not opened: none is handed over) and the sync wait at once, and
+// stops core, so the server unbooks the order once the connection ends; the
+// next check, on a new core, lists the order again. The order is canceled on
+// the server first, as the harness is shared and only a core with the VAR
+// wallet could cancel it later; its stored copy is then set back to booked.
+func TestTradingOffReset(t *testing.T) {
+	h := newTradingHarness(t)
+	h.postBond(t)
+	h.fund(t, 3, 0)
+	h.settle(t)
+	// No buy on the book for this sell to match.
+	const rate = 1_000_000
+	book, err := h.core.Book(vardexHosts[utils.Simulation], mon.BipID, btc.BipID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range append(book.Buys, book.Epoch...) {
+		if !b.Sell && b.MsgRate >= rate {
+			t.Fatalf("a buy at %d on VAR/BTC, which the test's sell at %d would match", b.MsgRate, rate)
+		}
+	}
+	o, err := h.core.Trade([]byte(hStartup), &core.TradeForm{
+		Host: vardexHosts[utils.Simulation], IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: rate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled := false
+	t.Cleanup(func() {
+		if !canceled {
+			h.core.Cancel(o.ID)
+		}
+	})
+	waitFor(t, "the order booked", time.Minute, func() bool {
+		ord, err := h.core.Order(o.ID)
+		return err == nil && ord.Status == order.OrderStatusBooked
+	})
+	if err := h.core.Cancel(o.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the order canceled", time.Minute, func() bool {
+		ord, err := h.core.Order(o.ID)
+		return err == nil && ord.Status == order.OrderStatusCanceled
+	})
+	canceled = true
+	waitFor(t, "the VAR/BTC book empty", 30*time.Second, func() bool {
+		b, err := h.core.Book(vardexHosts[utils.Simulation], mon.BipID, btc.BipID)
+		return err == nil && len(b.Buys)+len(b.Sells)+len(b.Epoch) == 0
+	})
+	if err := h.mgr.tradingOffForBadWallet(h.w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	shutdown(h.mgr)
+	d, err := bolt.NewDB(filepath.Join(h.mgr.dexDir(), "dexc.db"), dex.Disabled, bolt.Opts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oid order.OrderID
+	copy(oid[:], o.ID)
+	// Canceled, core archived it: saved as booked, it goes back to the
+	// active orders.
+	mo, err := d.Order(oid)
+	if err == nil {
+		mo.MetaData.Status = order.OrderStatusBooked
+		err = d.UpdateOrder(mo)
+	}
+	d.(*bolt.BoltDB).Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(h.mgr.params.RootDir) // RootDir is under the network's folder
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdown(mgr) })
+	if err := mgr.OpenWallets(hStartup); err != nil {
+		t.Fatal(err)
+	}
+
+	// The harness syncs core's BTC wallet at once: held as not synced.
+	walletSynced = func(*core.WalletState) bool { return false }
+	t.Cleanup(func() { walletSynced = func(st *core.WalletState) bool { return st.Synced } })
+	check := func(what string) {
+		t.Helper()
+		_, err := mgr.CheckTradingReset(hStartup)
+		var b *TradingResetBlockedError
+		if !errors.As(err, &b) || !b.Syncing || len(b.Bonds) == 0 || !slices.Contains(b.NotOpened, "VAR") {
+			t.Fatalf("%s: %v, want the bond, the order's VAR not opened and the sync wait", what, err)
+		}
+	}
+	check("check")
+	if mgr.dex.core != nil {
+		t.Fatal("core kept after a check that listed an order, want it stopped: kept, it holds the account logged in at the server, which keeps the order booked")
+	}
+	check("second check, on a new core")
 }
 
 // TestResetBrokenWalletOrder: two orders booked on VAR/BTC, then core's BTC

@@ -110,6 +110,8 @@ func (mgr *AssetsManager) TradingWalletID() int {
 // Trading counts as on once the VAR wallet exists. A turn-on cut short
 // before that, with the DEX client already initialized from this wallet's
 // seed, resumes; one initialized from another wallet's is refused.
+//
+// progress, if not nil, gets each stage, from another goroutine.
 func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass string, progress func(TradingProgress)) (err error) {
 	if !mgr.dex.turnOn.TryLock() {
 		return ErrTradingTurningOn
@@ -153,6 +155,9 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 		return err
 	}
 
+	// A core running with trading off is a reset's, kept for its wait, and
+	// holds no VAR wallet: stopped, so the start below opens this one's.
+	mgr.stopCore(false)
 	// Before core starts: its start opens the VAR wallet it already holds.
 	dcrw := w.Internal().DCR
 	mon.SetHostWallet(dcrw, hostSyncer{dcrw}, acct)
@@ -224,8 +229,8 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, walletID); err != nil {
 		return fmt.Errorf("marking trading on: %w", err)
 	}
-	// Trading on, the query reads not deleted either way: a failure is
-	// only logged, and a later bad-wallet delete sets it again.
+	// Trading on, the query reads not deleted either way, and the trading
+	// data's delete clears it first: a failure is only logged.
 	if err := mgr.params.DB.Delete(appConfigBucketName, tradingWalletDeletedKey); err != nil && !errors.Is(err, storm.ErrNotFound) {
 		log.Errorf("Clearing the trading wallet's delete: %v", err)
 	}
@@ -607,6 +612,14 @@ func (mgr *AssetsManager) withDEX(fn func(c *core.Core) error) (ran bool, err er
 	}
 	if _, err := os.Stat(filepath.Join(mgr.dexDir(), "dexc.db")); errors.Is(err, os.ErrNotExist) {
 		return false, nil
+	}
+	// Trading off, no wallet handed over: the last hand-over may be another
+	// wallet's, from a turn-on refused. Trading on, it is the trading
+	// wallet's, from the start: a turn-on is refused before its hand-over.
+	if _, on, err := mgr.tradingWallet(); err != nil {
+		return false, err
+	} else if !on {
+		mon.SetHostWallet(nil, nil, 0)
 	}
 	if c, err = mgr.startDEX(); err != nil {
 		return false, err
