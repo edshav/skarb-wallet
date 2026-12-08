@@ -52,3 +52,5 @@ func (mgr *AssetsManager) TradingDataInUse() (bool, error) { return false, nil }
 func (mgr *AssetsManager) resetForDelete(walletID int, privPass, startupPass string) error {
 	return nil
 }
+
+func (mgr *AssetsManager) tradingOffForBadWallet(walletID int) error { return nil }

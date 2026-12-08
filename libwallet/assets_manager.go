@@ -476,6 +476,9 @@ func (mgr *AssetsManager) DeleteBadWallet(walletID int) error {
 
 	log.Info("Deleting bad wallet")
 
+	if err := mgr.tradingOffForBadWallet(walletID); err != nil {
+		return err
+	}
 	if err := mgr.params.DB.DeleteStruct(wallet); err != nil {
 		return utils.TranslateError(err)
 	}

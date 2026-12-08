@@ -1108,7 +1108,7 @@ const EN = `
 "tradingSendOver" = "Trading keeps the rest of this account for orders and bonds: at most %s can be sent, fee included."
 "tradingResetBlocked" = "Trading data cannot be reset yet:"
 "tradingResetActive" = "An active match. Wait for it to finish."
-"tradingResetBooked" = "An order is booked. Cancel it, or wait for its swap to finish."
+"tradingResetBooked" = "An order is still open. Cancel it if it is booked, or wait for its swap to finish."
 "tradingResetBond" = "A bond. Turn bond renewal off; the last bond refunds after %s, while Skarb runs logged in and has reached the server since it started."
 "tradingResetServer" = "Skarb has not reached the server since it started. With no active order (booked, or with a swap in progress), you can also disable the VARDEX account; the bond then refunds after %s without the server."
 "tradingResetBondOff" = "A bond. The last bond refunds after %s, while Skarb runs logged in and has reached the server since it started."
@@ -1123,5 +1123,5 @@ const EN = `
 "tradingResetWait" = "Wait for turning trading on to finish."
 "tradingResetNotRunning" = "Trading is not running this session, so its swaps and bonds cannot be checked: restart Skarb and log in to VARDEX first."
 "tradingDeleteReason" = "This wallet trades on VARDEX. Enter the startup password: removing the wallet first checks swaps and bonds, then deletes this computer's trading data."
-"tradingWipeRefused" = "This network has trading data. Reset it first with Reset trading data, which checks swaps and bonds."
+"tradingWipeRefused" = "This network has trading data. Reset it first with Reset trading data in the trading wallet's settings, which checks swaps and bonds."
 `

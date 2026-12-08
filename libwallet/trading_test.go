@@ -5,12 +5,20 @@ package libwallet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
+	"decred.org/dcrdex/client/asset/btc"
 	"decred.org/dcrdex/client/asset/mon"
 	"decred.org/dcrdex/client/core"
+	"decred.org/dcrdex/client/db"
+	"decred.org/dcrdex/client/db/bolt"
+	dbtest "decred.org/dcrdex/client/db/test"
+	"decred.org/dcrdex/dex"
 	"github.com/monetarium/monetarium-wallet/wallet"
 
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
@@ -756,6 +764,76 @@ func TestResetTrading(t *testing.T) {
 	if mgr.TradingWalletID() != w.GetWalletID() || mgr.WalletWithID(w.GetWalletID()) == nil {
 		t.Fatal("refused deletes changed the trading wallet")
 	}
+	// A bond core stored after the reset's last read, as a post under way
+	// does, is found once core has stopped: the delete is refused, and
+	// trading starts again so core can refund it.
+	late := dbtest.RandomAccountInfo()
+	late.Bonds = []*db.Bond{{AssetID: mon.BipID, CoinID: []byte{1}, Amount: 1e8, LockTime: 2e9}}
+	storeLate := func(d db.DB) error {
+		if err := d.CreateAccount(late); err != nil {
+			return err
+		}
+		return d.ToggleAccountStatus(late.Host, true)
+	}
+	withDB := func(fn func(db.DB) error) {
+		t.Helper()
+		d, err := bolt.NewDB(filepath.Join(mgr.dexDir(), "dexc.db"), dex.Disabled, bolt.Opts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.(*bolt.BoltDB).Close()
+		if err := fn(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var blocked *TradingResetBlockedError
+	t.Cleanup(func() { resetCoreStopped = nil })
+	resetCoreStopped = func() { withDB(storeLate) }
+	err = mgr.DeleteWallet(w.GetWalletID(), spend, startup)
+	resetCoreStopped = nil
+	if !errors.As(err, &blocked) || len(blocked.Bonds) != 1 || blocked.Bonds[0] != (TradingBond{Symbol: "VAR", Atoms: 1e8, RefundAfter: time.Unix(2e9, 0)}) || !blocked.Disabled {
+		t.Fatalf("delete with a bond stored after the last read: %v, want it refused for that bond, of a disabled account", err)
+	}
+	data("delete refused for a late bond", true)
+	if mgr.WalletWithID(w.GetWalletID()) == nil || mgr.TradingWalletID() != w.GetWalletID() {
+		t.Fatal("the delete refused for a late bond left no trading wallet")
+	}
+	if mgr.dex.core == nil {
+		t.Fatal("trading not started again after the refusal for a late bond")
+	}
+	// Refunded, it no longer refuses.
+	mgr.stopCore(false)
+	withDB(func(d db.DB) error { return d.BondRefunded(late.Host, mon.BipID, []byte{1}) })
+	if err := mgr.StartTrading(startup, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Core's database unreadable after the stop: the delete fails and keeps
+	// everything.
+	dbPath := filepath.Join(mgr.dexDir(), "dexc.db")
+	fi, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetCoreStopped = func() {
+		if err := os.Chmod(dbPath, 0); err != nil {
+			t.Error(err)
+		}
+	}
+	err = mgr.DeleteWallet(w.GetWalletID(), spend, startup)
+	resetCoreStopped = nil
+	_ = os.Chmod(dbPath, fi.Mode()) // gone if the delete went ahead, as data says
+	data("delete with core's database unreadable", true)
+	if err == nil || errors.As(err, &blocked) {
+		t.Fatalf("delete with core's database unreadable after the stop: %v, want the read's error", err)
+	}
+	if mgr.WalletWithID(w.GetWalletID()) == nil || mgr.TradingWalletID() != w.GetWalletID() {
+		t.Fatal("the delete with core's database unreadable left no trading wallet")
+	}
+	if err := mgr.StartTrading(startup, nil); err != nil {
+		t.Fatal(err)
+	}
+
 	// What a removal stopped midway left behind goes with the next one.
 	if err := os.MkdirAll(mgr.dexDir()+".deleted-1", 0o700); err != nil {
 		t.Fatal(err)
@@ -916,5 +994,252 @@ func TestTicketsRefusedFromTradingAccount(t *testing.T) {
 	}
 	if err := purchase(0); errors.Is(err, ErrTradingAccountTickets) {
 		t.Error("purchase from the default account refused for trading")
+	}
+}
+
+// TestDeleteBadTradingWallet: the wallet list's delete of a trading wallet
+// that failed to load turns trading off and keeps core's data; the delete of
+// another bad wallet leaves trading on.
+func TestDeleteBadTradingWallet(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	var ids []int
+	for _, name := range []string{"trading", "other"} {
+		a, err := mgr.CreateNewDCRWallet(name, "spending pass", sharedW.PassphraseTypePass, sharedW.WordSeed33)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Shutdown()
+		mgr.markWalletBad(a)
+		ids = append(ids, a.GetWalletID())
+	}
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	held := filepath.Join(mgr.dexDir(), "dexc.db")
+	if err := os.MkdirAll(mgr.dexDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(held, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mgr.DeleteBadWallet(ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.TradingWalletID(); got != ids[0] {
+		t.Errorf("delete of another bad wallet: trading wallet %d, want %d", got, ids[0])
+	}
+	if err := mgr.DeleteBadWallet(ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.TradingWalletID(); got != -1 {
+		t.Errorf("delete of the bad trading wallet: trading wallet %d, want trading off", got)
+	}
+	if mgr.getbadWallet(ids[0]) != nil {
+		t.Error("the bad trading wallet is still listed")
+	}
+	if _, err := os.Stat(held); err != nil {
+		t.Errorf("core's data after the delete: %v, want it kept", err)
+	}
+}
+
+// TestStoredBonds reads bonds not refunded from core's database as the
+// refusal names them: a disabled account's alone, then beside an enabled one
+// with renewal on.
+func TestStoredBonds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dexc.db")
+	update := func(fn func(db.DB) error) {
+		t.Helper()
+		d, err := bolt.NewDB(path, dex.Disabled, bolt.Opts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.(*bolt.BoltDB).Close()
+		if err := fn(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(what string) *TradingResetBlockedError {
+		t.Helper()
+		b, err := storedBonds(path)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return b
+	}
+	update(func(db.DB) error { return nil })
+	if b := read("no account"); b != nil {
+		t.Errorf("no account: %+v, want nothing", b)
+	}
+	off := dbtest.RandomAccountInfo()
+	off.TargetTier = 1
+	off.Bonds = []*db.Bond{{AssetID: mon.BipID, CoinID: []byte{1}, Amount: 1e8, LockTime: 2e9}}
+	update(func(d db.DB) error {
+		if err := d.CreateAccount(off); err != nil {
+			return err
+		}
+		return d.ToggleAccountStatus(off.Host, true)
+	})
+	if b := read("a disabled account's bond"); b == nil || len(b.Bonds) != 1 || !b.Disabled || b.Renewal {
+		t.Errorf("a disabled account's bond, its tier 1: %+v, want the bond, disabled, no renewal", b)
+	}
+	zero := dbtest.RandomAccountInfo()
+	zero.TargetTier = 0
+	zero.Bonds = []*db.Bond{{AssetID: mon.BipID, CoinID: []byte{2}, Amount: 1e8, LockTime: 2e9}}
+	update(func(d db.DB) error { return d.CreateAccount(zero) })
+	if b := read("beside an enabled account's bond"); b == nil || len(b.Bonds) != 2 || b.Disabled || b.Renewal {
+		t.Errorf("beside an enabled account's bond, renewal off: %+v, want both bonds, not disabled, no renewal", b)
+	}
+	on := dbtest.RandomAccountInfo()
+	on.TargetTier = 1
+	update(func(d db.DB) error { return d.CreateAccount(on) })
+	if b := read("an enabled account with renewal on"); b == nil || len(b.Bonds) != 2 || !b.Renewal {
+		t.Errorf("an enabled account with renewal on and no bond: %+v, want the two bonds and renewal", b)
+	}
+	update(func(d db.DB) error {
+		if err := d.BondRefunded(off.Host, mon.BipID, []byte{1}); err != nil {
+			return err
+		}
+		return d.BondRefunded(zero.Host, mon.BipID, []byte{2})
+	})
+	if b := read("refunded bonds"); b != nil {
+		t.Errorf("refunded bonds, renewal on: %+v, want nothing", b)
+	}
+
+	// Two accounts, in both orders: hosts are fixed, as core lists accounts
+	// by host.
+	type acct struct {
+		disabled, bonded, refunded bool
+		tier                       uint64
+		coin                       uint32 // the bond's
+	}
+	pair := func(what string, a, b acct) [2]*TradingResetBlockedError {
+		t.Helper()
+		var got [2]*TradingResetBlockedError
+		for i, order := range [2][2]acct{{a, b}, {b, a}} {
+			path := filepath.Join(t.TempDir(), "dexc.db")
+			d, err := bolt.NewDB(path, dex.Disabled, bolt.Opts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for j, x := range order {
+				ai := dbtest.RandomAccountInfo()
+				ai.Host, ai.TargetTier, ai.Bonds = fmt.Sprintf("host%d", j), x.tier, nil
+				if x.bonded {
+					ai.Bonds = []*db.Bond{{AssetID: x.coin, CoinID: []byte{byte(j)}, Amount: 1e8, LockTime: 2e9}}
+				}
+				if err := d.CreateAccount(ai); err != nil {
+					t.Fatal(err)
+				}
+				if x.disabled {
+					if err := d.ToggleAccountStatus(ai.Host, true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if x.refunded {
+					if err := d.BondRefunded(ai.Host, x.coin, []byte{byte(j)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			d.(*bolt.BoltDB).Close()
+			if got[i], err = storedBonds(path); err != nil || got[i] == nil {
+				t.Fatalf("%s: %+v, %v", what, got[i], err)
+			}
+		}
+		return got
+	}
+	disabledBond := acct{disabled: true, bonded: true, coin: mon.BipID}
+	for _, b := range pair("a disabled account's bond, beside a refunded one", disabledBond, acct{bonded: true, refunded: true, coin: mon.BipID}) {
+		if len(b.Bonds) != 1 || !b.Disabled {
+			t.Errorf("a disabled account's bond, beside an enabled account's refunded bond: %+v, want one bond, disabled", b)
+		}
+	}
+	for _, b := range pair("a disabled account's bond, beside renewal on", disabledBond, acct{tier: 1}) {
+		if len(b.Bonds) != 1 || !b.Disabled || !b.Renewal {
+			t.Errorf("a disabled account's bond, beside an enabled account with renewal on and no bond: %+v, want one bond, disabled, renewal", b)
+		}
+	}
+	for _, b := range pair("a disabled account's bond, beside an enabled one's", disabledBond, acct{bonded: true, coin: btc.BipID}) {
+		if len(b.Bonds) != 2 || b.Disabled || b.Renewal {
+			t.Errorf("a disabled account's bond, beside an enabled account's: %+v, want both bonds, not disabled, no renewal", b)
+		}
+		if !slices.ContainsFunc(b.Bonds, func(x TradingBond) bool { return x.Symbol == "BTC" }) {
+			t.Errorf("an enabled account's BTC bond: %+v, want it named BTC", b.Bonds)
+		}
+	}
+}
+
+// TestBrokenNativeWallet: a BTC wallet core holds but cannot connect, its
+// database damaged, counts as one that did not open. Trading starts without
+// it, and the reset names it unread and goes ahead.
+func TestBrokenNativeWallet(t *testing.T) {
+	const spend, startup = "spending pass", "startup pass"
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := a.(*dcr.Asset)
+	acct, err := tradingAccount(w, spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dcrw := w.Internal().DCR
+	mon.SetHostWallet(dcrw, hostSyncer{dcrw}, acct)
+	c, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	appPW := []byte(startup)
+	if _, err := c.InitializeClient(appPW, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Login(appPW); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CreateWallet(appPW, []byte(spend), &core.WalletForm{AssetID: mon.BipID, Type: mon.WalletTypeHost, Config: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := createNativeWallets(c, appPW, map[uint32]*dex.Asset{btc.BipID: {}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	walletDBs, _ := filepath.Glob(filepath.Join(mgr.dexDir(), "assetdb", "btc", "*", "wallet.db"))
+	if len(walletDBs) != 1 {
+		t.Fatalf("core's BTC wallet database: %v, want one", walletDBs)
+	}
+	if err := os.WriteFile(walletDBs[0], []byte("not a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mgr.StartTrading(startup, nil); err != nil {
+		t.Fatalf("start with core's BTC wallet broken: %v", err)
+	}
+	if st := mgr.dex.core.WalletState(btc.BipID); st == nil || st.Running {
+		t.Fatalf("core's broken BTC wallet: %+v, want it held and not running", st)
+	}
+	dust, err := mgr.CheckTradingReset(startup)
+	if err != nil || len(dust) != 1 || dust[0] != (TradingCoin{Symbol: "BTC", Unread: true}) {
+		t.Errorf("check with core's BTC wallet broken: %v, %v; want it unread", dust, err)
+	}
+	if err := mgr.ResetTrading(startup); err != nil {
+		t.Errorf("reset with core's BTC wallet broken: %v", err)
+	}
+	if _, err := os.Stat(mgr.dexDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the reset left core's data: %v", err)
 	}
 }
