@@ -12,7 +12,8 @@ import (
 
 // TestSwapWarningText: a row and its redeem deadline per match; the strike
 // line only while one waits on the user's own step; the network line only
-// for a switch.
+// for a switch, and the sync line, first, only at a start with sync off,
+// where the strike line names sync rather than a quit.
 func TestSwapWarningText(t *testing.T) {
 	at := time.Date(2026, 12, 8, 17, 0, 0, 0, time.Local)
 	sell := libwallet.ActiveMatch{Base: "VAR", Quote: "BTC", Limit: true, Sell: true, Qty: 200e8, RedeemBy: at}
@@ -27,16 +28,36 @@ func TestSwapWarningText(t *testing.T) {
 			t.Errorf("no %q in:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "strike") || strings.Contains(got, "Swaps on") {
-		t.Errorf("strike or network line with neither due:\n%s", got)
+	if strings.Contains(got, "strike") || strings.Contains(got, "Swaps on") || strings.Contains(got, "sync is off") {
+		t.Errorf("strike, network or sync line with none due:\n%s", got)
 	}
 
 	sell.OwnStepDue = true
 	got = swapWarningText([]libwallet.ActiveMatch{sell, buy}, WarnNetworkSwitch, libutils.Mainnet.Display(), libutils.Testnet.Display())
-	for _, want := range []string{"Swaps on Mainnet do not progress while Skarb is on Testnet.", "can get a strike."} {
+	for _, want := range []string{"Swaps on Mainnet do not progress while Skarb is on Testnet.", "If you quit now"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "sync is off") {
+		t.Errorf("network switch: a sync line in:\n%s", got)
+	}
+	got = swapWarningText([]libwallet.ActiveMatch{sell}, WarnQuit, "", "")
+	if want := "If you quit now"; !strings.Contains(got, want) {
+		t.Errorf("quit, a step due: no %q in:\n%s", want, got)
+	}
+
+	got = swapWarningText([]libwallet.ActiveMatch{buy}, WarnSyncOffAtStart, "", "")
+	if want := "Swaps do not progress while sync is off.\n\nMarket buy"; !strings.HasPrefix(got, want) {
+		t.Errorf("sync off at start: %q, want it to start with %q", got, want)
+	}
+	got = swapWarningText([]libwallet.ActiveMatch{sell}, WarnSyncOffAtStart, "", "")
+	if want := "If sync stays off, the match can fail"; !strings.Contains(got, want) || strings.Contains(got, "quit") {
+		t.Errorf("sync off at start, a step due: no %q, or a quit line, in:\n%s", want, got)
+	}
+	got = swapWarningText([]libwallet.ActiveMatch{sell}, WarnSyncOff, "", "")
+	if want := "If you quit now"; !strings.Contains(got, want) || strings.Contains(got, "sync is off") {
+		t.Errorf("sync off, a step due: no %q, or a sync line, in:\n%s", want, got)
 	}
 }
 
@@ -71,9 +92,10 @@ func TestSwapWarningLocalTime(t *testing.T) {
 // TestSwapWarnButtons: each step's keep and go-ahead buttons.
 func TestSwapWarnButtons(t *testing.T) {
 	for kind, want := range map[SwapWarning][2]string{
-		WarnQuit:          {"Keep Skarb running", "Quit anyway"},
-		WarnSyncOff:       {"Keep sync on", "Turn sync off"},
-		WarnNetworkSwitch: {"Keep network", "Switch anyway"},
+		WarnQuit:           {"Keep Skarb running", "Quit anyway"},
+		WarnSyncOff:        {"Keep sync on", "Turn sync off"},
+		WarnNetworkSwitch:  {"Keep network", "Switch anyway"},
+		WarnSyncOffAtStart: {"Keep sync off", "Turn sync on"},
 	} {
 		b := swapWarnButtons[kind]
 		if got := [2]string{values.String(b[0]), values.String(b[1])}; got != want {
