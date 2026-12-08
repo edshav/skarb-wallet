@@ -91,12 +91,12 @@ func (mgr *AssetsManager) resetTrading(startupPass string, del bool) (dust []Tra
 			// LTC wallets sync for the reset or the next try; a turn-on
 			// stops it before it starts its own. Logged out, so it posts no
 			// bond and reads core's orders from its database next time.
-			// Stopped on a refusal that lists an order or a match: Logout
-			// keeps the account logged in at the server, which unbooks the
-			// account's orders only once its connection ends.
+			// Kept on a refusal for an order too: core's login sent a blind
+			// cancel for each order the server books that core did not load
+			// (with trading off, every VAR order), and only a running core
+			// answers the server's preimage request for it.
 			var blocked *TradingResetBlockedError
-			keep := errors.As(err, &blocked) && !blocked.Match && !blocked.Booked && len(blocked.NotOpened) == 0 ||
-				err == nil && !del
+			keep := errors.As(err, &blocked) || err == nil && !del
 			if keep {
 				if lerr := c.Logout(); lerr != nil {
 					log.Errorf("Logging the DEX client out: %v", lerr)

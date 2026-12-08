@@ -28,7 +28,6 @@ import (
 	"decred.org/dcrdex/client/asset/mon"
 	"decred.org/dcrdex/client/comms"
 	"decred.org/dcrdex/client/core"
-	"decred.org/dcrdex/client/db/bolt"
 	"decred.org/dcrdex/dex"
 	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
 	"github.com/monetarium/monetarium-node/cointype"
@@ -1716,15 +1715,16 @@ func TestTurnOnStopsResetCore(t *testing.T) {
 	}
 }
 
-// TestTradingOffReset: a bond posted and an order on VAR/BTC in core's
-// database as booked, then the trading wallet deleted after it failed to
-// load, core's data kept, and Skarb restarted: trading off. A reset check,
-// core's BTC wallet held as not synced, lists the bond, the order (its VAR
-// wallet not opened: none is handed over) and the sync wait at once, and
-// stops core, so the server unbooks the order once the connection ends; the
-// next check, on a new core, lists the order again. The order is canceled on
-// the server first, as the harness is shared and only a core with the VAR
-// wallet could cancel it later; its stored copy is then set back to booked.
+// TestTradingOffReset: a bond posted and an order on VAR/BTC booked, then the
+// trading wallet deleted after it failed to load, core's data kept, and Skarb
+// restarted: trading off. A reset check, core's BTC wallet held as not synced,
+// lists the bond, the order (its VAR wallet not opened: none is handed over)
+// and the sync wait at once, and keeps core running, logged out: its login
+// sent a blind cancel for the order, which core did not load, and the server
+// takes the order off the book once that core answers the cancel's preimage
+// request, within 40 seconds (under three 15-second epochs). A stopped core
+// would leave it booked until the server's disconnect timeout. The next check
+// runs on the kept core.
 func TestTradingOffReset(t *testing.T) {
 	h := newTradingHarness(t)
 	h.postBond(t)
@@ -1747,9 +1747,9 @@ func TestTradingOffReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	canceled := false
+	restarted := false
 	t.Cleanup(func() {
-		if !canceled {
+		if !restarted {
 			h.core.Cancel(o.ID)
 		}
 	})
@@ -1757,39 +1757,14 @@ func TestTradingOffReset(t *testing.T) {
 		ord, err := h.core.Order(o.ID)
 		return err == nil && ord.Status == order.OrderStatusBooked
 	})
-	if err := h.core.Cancel(o.ID); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the order canceled", time.Minute, func() bool {
-		ord, err := h.core.Order(o.ID)
-		return err == nil && ord.Status == order.OrderStatusCanceled
-	})
-	canceled = true
-	waitFor(t, "the VAR/BTC book empty", 30*time.Second, func() bool {
-		b, err := h.core.Book(vardexHosts[utils.Simulation], mon.BipID, btc.BipID)
-		return err == nil && len(b.Buys)+len(b.Sells)+len(b.Epoch) == 0
-	})
+	restarted = true
 	if err := h.mgr.tradingOffForBadWallet(h.w.GetWalletID()); err != nil {
 		t.Fatal(err)
 	}
 	shutdown(h.mgr)
-	d, err := bolt.NewDB(filepath.Join(h.mgr.dexDir(), "dexc.db"), dex.Disabled, bolt.Opts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var oid order.OrderID
-	copy(oid[:], o.ID)
-	// Canceled, core archived it: saved as booked, it goes back to the
-	// active orders.
-	mo, err := d.Order(oid)
-	if err == nil {
-		mo.MetaData.Status = order.OrderStatusBooked
-		err = d.UpdateOrder(mo)
-	}
-	d.(*bolt.BoltDB).Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The server unbooks the order a minute (the harness's broadcast
+	// timeout) after the connection ends, so the check must log in sooner.
+	disconnected := time.Now()
 	dir := filepath.Dir(h.mgr.params.RootDir) // RootDir is under the network's folder
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
 	if err != nil {
@@ -1811,11 +1786,24 @@ func TestTradingOffReset(t *testing.T) {
 			t.Fatalf("%s: %v, want the bond, the order's VAR not opened and the sync wait", what, err)
 		}
 	}
-	check("check")
-	if mgr.dex.core != nil {
-		t.Fatal("core kept after a check that listed an order, want it stopped: kept, it holds the account logged in at the server, which keeps the order booked")
+	if d := time.Since(disconnected); d > 40*time.Second {
+		t.Fatalf("the check starts %v after the disconnect: too late to tell the blind cancel from the server's timeout", d)
 	}
-	check("second check, on a new core")
+	check("check")
+	kept := mgr.dex.core
+	if kept == nil {
+		time.Sleep(75 * time.Second) // the shared book: the server unbooks the order a minute after the stop
+		t.Fatal("core stopped by a check that listed an order, want it kept: only a running core completes its login's blind cancel")
+	}
+	// Under three epochs, inside the minute a stopped core would leave it.
+	waitFor(t, "the order off the VAR/BTC book: the check's blind cancel", 40*time.Second, func() bool {
+		b, err := kept.Book(vardexHosts[utils.Simulation], mon.BipID, btc.BipID)
+		return err == nil && len(b.Buys)+len(b.Sells)+len(b.Epoch) == 0
+	})
+	check("check on the kept core")
+	if mgr.dex.core != kept {
+		t.Error("the second check started another core, want the kept one")
+	}
 }
 
 // TestResetBrokenWalletOrder: two orders booked on VAR/BTC, then core's BTC

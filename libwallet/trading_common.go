@@ -112,8 +112,7 @@ type TradingResetBlockedError struct {
 	// open, or holds but did not connect.
 	NotOpened []string
 	// Syncing: with trading off, core's BTC or LTC wallet has not synced, so
-	// the check cannot read its balance yet; core keeps running for it,
-	// unless the refusal also lists an order or a match.
+	// the check cannot read its balance yet; core keeps running for it.
 	// With trading on that refusal is ErrTradingTurningOn alone.
 	Syncing bool
 }
