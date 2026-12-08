@@ -47,7 +47,7 @@ func TestTurnOnRefusedBeforeCore(t *testing.T) {
 	}
 	refused := func(mgr *AssetsManager, what string, walletID int, spendPass, startupPass string, want error) {
 		t.Helper()
-		err := mgr.TurnOnTrading(walletID, spendPass, startupPass)
+		err := mgr.TurnOnTrading(walletID, spendPass, startupPass, nil)
 		if !errors.Is(err, want) && (err == nil || err.Error() != want.Error()) {
 			t.Errorf("%s: turn-on %v, want %v", what, err, want)
 		}
@@ -125,7 +125,7 @@ func TestTurnOnServerOutOfReach(t *testing.T) {
 	}
 	outOfReach := func(what string, wantData bool) {
 		t.Helper()
-		if err := mgr.TurnOnTrading(a.GetWalletID(), spend, startup); err == nil {
+		if err := mgr.TurnOnTrading(a.GetWalletID(), spend, startup, nil); err == nil {
 			t.Fatalf("%s: turn-on passed with the server out of reach", what)
 		}
 		if mgr.TradingWalletID() != -1 || mgr.dex.core != nil {
@@ -1045,6 +1045,46 @@ func TestDeleteBadTradingWallet(t *testing.T) {
 	}
 	if _, err := os.Stat(held); err != nil {
 		t.Errorf("core's data after the delete: %v, want it kept", err)
+	}
+	if deleted, err := mgr.TradingWalletDeleted(); !deleted || err != nil {
+		t.Errorf("after the delete of the bad trading wallet: deleted %v, %v; want true", deleted, err)
+	}
+	// Trading on again, as after its restore and turn-on: no longer deleted.
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := mgr.TradingWalletDeleted(); deleted || err != nil {
+		t.Errorf("with trading on: deleted %v, %v; want false", deleted, err)
+	}
+	if err := mgr.params.DB.Delete(appConfigBucketName, tradingWalletKey); err != nil {
+		t.Fatal(err)
+	}
+	// The reset deletes core's data, and with it what the delete left.
+	if err := mgr.deleteTradingData(); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := mgr.TradingWalletDeleted(); deleted || err != nil {
+		t.Errorf("after the trading data's delete: deleted %v, %v; want false", deleted, err)
+	}
+}
+
+// TestTradingWalletDeletedCutShort: a turn-on cut short leaves core's data
+// with trading off, and is not read as a deleted trading wallet.
+func TestTradingWalletDeletedCutShort(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	if err := os.MkdirAll(mgr.dexDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mgr.dexDir(), "dexc.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := mgr.TradingWalletDeleted(); deleted || err != nil {
+		t.Errorf("turn-on cut short: deleted %v, %v; want false", deleted, err)
 	}
 }
 

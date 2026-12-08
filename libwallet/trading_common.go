@@ -31,14 +31,32 @@ var (
 	ErrTradingPasswordMismatch = errors.New("the DEX's VAR wallet password did not unlock the trading account")
 )
 
-// The stages of the DEX login at start, for StartTrading's stage callback.
+// The stages of a turn-on or a start, for TurnOnTrading's and StartTrading's
+// progress callback. Login through Server are core's login.
 const (
 	TradingStageLogin       = "login"
 	TradingStageCredentials = "credentials"
 	TradingStageWallets     = "wallets"
 	TradingStageSwaps       = "swaps"
 	TradingStageServer      = "server"
+	// TradingStageSync: core's wallets syncing, each in TradingProgress.Syncs.
+	TradingStageSync = "sync"
+	// TradingStageRestoring: restoring the VARDEX account (account discovery).
+	TradingStageRestoring = "restoring"
 )
+
+// TradingProgress is one report of a turn-on or a start.
+type TradingProgress struct {
+	Stage string       // a TradingStage* value
+	Syncs []WalletSync // with TradingStageSync only: each wallet waited for
+}
+
+// WalletSync is one of core's wallets as it syncs.
+type WalletSync struct {
+	Symbol   string  // VAR, BTC or LTC
+	Progress float32 // 0 to 1
+	Synced   bool
+}
 
 // dexLogWriter takes the DEX client's log.
 var dexLogWriter io.Writer = os.Stdout

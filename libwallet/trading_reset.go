@@ -181,6 +181,11 @@ func (mgr *AssetsManager) tradingOffForBadWallet(walletID int) error {
 	if err != nil || !on || id != walletID {
 		return err
 	}
+	// Set first: a stop before trading is off leaves it on, which the
+	// query reads as not deleted.
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletDeletedKey, true); err != nil {
+		return fmt.Errorf("marking the trading wallet deleted: %w", err)
+	}
 	if err := mgr.params.DB.Delete(appConfigBucketName, tradingWalletKey); err != nil && !errors.Is(err, storm.ErrNotFound) {
 		return fmt.Errorf("turning trading off: %w", err)
 	}
@@ -192,6 +197,10 @@ func (mgr *AssetsManager) tradingOffForBadWallet(walletID int) error {
 func (mgr *AssetsManager) deleteTradingData() error {
 	if err := mgr.params.DB.Delete(appConfigBucketName, tradingWalletKey); err != nil && !errors.Is(err, storm.ErrNotFound) {
 		return fmt.Errorf("turning trading off: %w", err)
+	}
+	// Before the data goes, so no stop leaves it set with the data gone.
+	if err := mgr.params.DB.Delete(appConfigBucketName, tradingWalletDeletedKey); err != nil && !errors.Is(err, storm.ErrNotFound) {
+		return fmt.Errorf("clearing the trading wallet's delete: %w", err)
 	}
 	// Renamed first, so a stop during the removal leaves no part of it in
 	// place for the next turn-on; what such a stop left is removed here.

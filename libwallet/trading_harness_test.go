@@ -110,8 +110,22 @@ func newTradingHarness(t *testing.T) *tradingHarness {
 	t.Helper()
 	mgr := newHarnessManager(t)
 	w := newSyncedWallet(t, mgr, "w")
-	if err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup); err != nil {
+	var stagesMu sync.Mutex
+	var stages []string
+	err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup, func(p TradingProgress) {
+		stagesMu.Lock()
+		stages = append(stages, p.Stage)
+		stagesMu.Unlock()
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	// The turn-on reports core's login as the start does.
+	stagesMu.Lock()
+	got := strings.Join(stages, ",")
+	stagesMu.Unlock()
+	if !strings.HasPrefix(got, TradingStageLogin+","+TradingStageCredentials) {
+		t.Errorf("turn-on stages %q", got)
 	}
 	h := &tradingHarness{mgr: mgr, w: w, core: mgr.dex.core}
 	h.acct = uint32(w.ReadInt32ConfigValueForKey(tradingAccountKey, -1))
@@ -343,7 +357,7 @@ func TestTurnOnResumes(t *testing.T) {
 		t.Fatalf("trading on with core initialized and no VAR wallet")
 	}
 
-	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup); err != ErrTradingSetUp {
+	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup, nil); err != ErrTradingSetUp {
 		t.Fatalf("turn-on with another wallet: %v, want %v", err, ErrTradingSetUp)
 	}
 	if mgr.TradingWalletID() != -1 || c.WalletState(mon.BipID) != nil {
@@ -353,14 +367,14 @@ func TestTurnOnResumes(t *testing.T) {
 		t.Fatal("refused turn-on left core running")
 	}
 
-	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err != nil {
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup, nil); err != nil {
 		t.Fatalf("resumed turn-on: %v", err)
 	}
 	c = mgr.dex.core
 	if mgr.TradingWalletID() != a.GetWalletID() || c.WalletState(mon.BipID) == nil {
 		t.Fatalf("resumed turn-on: trading wallet %d, VAR wallet %v", mgr.TradingWalletID(), c.WalletState(mon.BipID))
 	}
-	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err != ErrTradingSetUp {
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup, nil); err != ErrTradingSetUp {
 		t.Fatalf("turn-on with trading on: %v, want %v", err, ErrTradingSetUp)
 	}
 }
@@ -374,7 +388,7 @@ func TestRefusedTurnOnLeavesNoBinding(t *testing.T) {
 	mgr := newHarnessManager(t)
 	a := newSyncedWallet(t, mgr, "a")
 	b := newSyncedWallet(t, mgr, "b")
-	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err != nil {
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The mark lost, core restarted: core holds a's VAR wallet, trading off.
@@ -387,10 +401,10 @@ func TestRefusedTurnOnLeavesNoBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup); err != ErrTradingSetUp {
+	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup, nil); err != ErrTradingSetUp {
 		t.Fatalf("turn-on with another wallet: %v, want %v", err, ErrTradingSetUp)
 	}
-	if err := mgr.TurnOnTrading(a.GetWalletID(), spend2, hStartup); err != nil {
+	if err := mgr.TurnOnTrading(a.GetWalletID(), spend2, hStartup, nil); err != nil {
 		t.Fatalf("resumed turn-on: %v", err)
 	}
 	acct := uint32(a.ReadInt32ConfigValueForKey(tradingAccountKey, -1))
@@ -441,7 +455,7 @@ func TestLoginAtStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := newSyncedWallet(t, mgr, "w")
-	if err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup); err != nil {
+	if err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup, nil); err != nil {
 		t.Fatal(err)
 	}
 	h := &tradingHarness{mgr: mgr, w: w, core: mgr.dex.core}
@@ -492,9 +506,9 @@ func TestLoginAtStart(t *testing.T) {
 	}
 	var stagesMu sync.Mutex
 	var stages []string
-	err = mgr.StartTrading(newStartup, func(s string) {
+	err = mgr.StartTrading(newStartup, func(p TradingProgress) {
 		stagesMu.Lock()
-		stages = append(stages, s)
+		stages = append(stages, p.Stage)
 		stagesMu.Unlock()
 	})
 	if err != nil {
@@ -1626,7 +1640,7 @@ func TestResetThenSwitch(t *testing.T) {
 	h := newTradingHarness(t)
 	h.ltcSynced(t)
 	w2 := newSyncedWallet(t, h.mgr, "w2")
-	if err := h.mgr.TurnOnTrading(w2.GetWalletID(), hSpend, hStartup); !errors.Is(err, ErrTradingSetUp) {
+	if err := h.mgr.TurnOnTrading(w2.GetWalletID(), hSpend, hStartup, nil); !errors.Is(err, ErrTradingSetUp) {
 		t.Fatalf("turn-on with another wallet before the reset: %v, want %v", err, ErrTradingSetUp)
 	}
 	if err := h.mgr.ResetTrading(hStartup); err != nil {
@@ -1641,7 +1655,7 @@ func TestResetThenSwitch(t *testing.T) {
 	if got := h.w.ReadInt32ConfigValueForKey(tradingAccountKey, -1); got != int32(h.acct) {
 		t.Errorf("first wallet's trading account %d, want %d", got, h.acct)
 	}
-	if err := h.mgr.TurnOnTrading(w2.GetWalletID(), hSpend, hStartup); err != nil {
+	if err := h.mgr.TurnOnTrading(w2.GetWalletID(), hSpend, hStartup, nil); err != nil {
 		t.Fatalf("turn-on with another wallet after the reset: %v", err)
 	}
 	want, err := h.mgr.DEXAppSeed(w2.GetWalletID(), hSpend)

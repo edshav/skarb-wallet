@@ -291,11 +291,11 @@ func (sp *startPage) openWalletsAndDisplayHomePage(password string, m *modal.Cre
 		return err
 	}
 	// With trading on, the wallet pages wait for the DEX login.
-	var stage func(string)
+	var progress func(libwallet.TradingProgress)
 	if m != nil {
-		stage = func(s string) { m.SetDescription(tradingStageText(s)) }
+		progress = func(p libwallet.TradingProgress) { m.SetDescription(tradingStageText(p.Stage)) }
 	}
-	if err := sp.AssetsManager.StartTrading(password, stage); err != nil {
+	if err := sp.AssetsManager.StartTrading(password, progress); err != nil {
 		sp.showTradingFailed(password, err)
 		return nil
 	}
