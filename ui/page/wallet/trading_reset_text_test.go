@@ -34,13 +34,34 @@ func TestTradingResetText(t *testing.T) {
 		{"booked", &libwallet.TradingResetBlockedError{Booked: true},
 			[]string{values.String(values.StrTradingResetBlocked), values.String(values.StrTradingResetBooked)},
 			[]string{values.String(values.StrTradingResetActive)}},
-		{"bonds", &libwallet.TradingResetBlockedError{Bonds: []libwallet.TradingBond{
+		{"bonds, renewal on", &libwallet.TradingResetBlockedError{Renewal: true, Bonds: []libwallet.TradingBond{
 			{Symbol: "BTC", Atoms: 1e5, RefundAfter: first}, {Symbol: "VAR", Atoms: 1e8, RefundAfter: last}}},
 			[]string{values.StringF(values.StrTradingResetBond, lastDate)},
-			[]string{values.String(values.StrTradingResetActive), values.String(values.StrTradingResetBooked), values.StringF(values.StrTradingResetServer, lastDate)}},
+			[]string{values.String(values.StrTradingResetActive), values.String(values.StrTradingResetBooked), values.StringF(values.StrTradingResetServer, lastDate),
+				values.String(values.StrTradingResetRenewal), values.StringF(values.StrTradingResetBondOff, lastDate)}},
 		{"bonds, server not reached", &libwallet.TradingResetBlockedError{ServerUnreached: true, Bonds: []libwallet.TradingBond{
 			{Symbol: "VAR", Atoms: 1e8, RefundAfter: last}}},
-			[]string{values.StringF(values.StrTradingResetBond, lastDate), values.StringF(values.StrTradingResetServer, lastDate)}, nil},
+			[]string{values.StringF(values.StrTradingResetBond, lastDate), values.StringF(values.StrTradingResetServer, lastDate)},
+			[]string{values.StringF(values.StrTradingResetBondOff, lastDate)}},
+		{"bonds, renewal off", &libwallet.TradingResetBlockedError{Bonds: []libwallet.TradingBond{
+			{Symbol: "LTC", Atoms: 1e6, RefundAfter: first}, {Symbol: "LTC", Atoms: 1e6, RefundAfter: last}}},
+			[]string{values.StringF(values.StrTradingResetBondOff, lastDate)},
+			[]string{values.StringF(values.StrTradingResetBond, lastDate), values.String(values.StrTradingResetRenewal), values.StringF(values.StrTradingResetServer, lastDate)}},
+		{"bonds, account disabled", &libwallet.TradingResetBlockedError{Disabled: true, Bonds: []libwallet.TradingBond{
+			{Symbol: "VAR", Atoms: 1e8, RefundAfter: first}, {Symbol: "VAR", Atoms: 1e8, RefundAfter: last}}},
+			[]string{values.StringF(values.StrTradingResetBondDisabled, lastDate)},
+			[]string{values.StringF(values.StrTradingResetBond, lastDate), values.StringF(values.StrTradingResetBondOff, lastDate), values.String(values.StrTradingResetRenewal)}},
+		{"bonds of a disabled account, renewal on for another", &libwallet.TradingResetBlockedError{Disabled: true, Renewal: true, Bonds: []libwallet.TradingBond{
+			{Symbol: "VAR", Atoms: 1e8, RefundAfter: last}}},
+			[]string{values.StringF(values.StrTradingResetBondDisabled, lastDate), values.String(values.StrTradingResetRenewal)},
+			[]string{values.StringF(values.StrTradingResetBond, lastDate)}},
+		{"one bond, renewal on", &libwallet.TradingResetBlockedError{Renewal: true, Bonds: []libwallet.TradingBond{
+			{Symbol: "VAR", Atoms: 1e8, RefundAfter: last}}},
+			[]string{values.StringF(values.StrTradingResetBond, lastDate)},
+			[]string{values.String(values.StrTradingResetRenewal)}},
+		{"renewal on, no bond", &libwallet.TradingResetBlockedError{Renewal: true},
+			[]string{values.String(values.StrTradingResetBlocked), values.String(values.StrTradingResetRenewal)},
+			[]string{lastDate}},
 		{"not opened", &libwallet.TradingResetBlockedError{NotOpened: []string{"LTC"}},
 			[]string{values.StringF(values.StrTradingResetNotOpened, "LTC")}, nil},
 		{"balances", &libwallet.TradingResetBlockedError{Balances: []libwallet.TradingCoin{

@@ -15,9 +15,18 @@ import (
 const slowListenerWatchdog = 2 * time.Second
 
 func (asset *Asset) listenForTransactions() {
+	// Taken here, on the syncer's callback: a shutdown unloads the wallet once
+	// the syncer has stopped, which the goroutine below may outlive.
+	n := asset.Internal().DCR.NtfnServer.TransactionNotifications()
+	// This sync's channel: once it ends, resetSyncData sets the field to nil,
+	// on which the goroutine would wait for good.
+	asset.syncData.mu.RLock()
+	canceled := asset.syncData.syncCanceled
+	asset.syncData.mu.RUnlock()
 	go func() {
-		n := asset.Internal().DCR.NtfnServer.TransactionNotifications()
-
+		// On every return: a client left registered and unread blocks the
+		// wallet's next notification, and this registration with it.
+		defer n.Done()
 		for {
 			select {
 			case v := <-n.C:
@@ -94,8 +103,8 @@ func (asset *Asset) listenForTransactions() {
 						asset.ID, elapsed)
 				}
 
-			case <-asset.syncData.syncCanceled:
-				n.Done()
+			case <-canceled:
+				return
 			}
 		}
 	}()
