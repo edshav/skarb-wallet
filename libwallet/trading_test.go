@@ -93,6 +93,58 @@ func TestTurnOnRefusedBeforeCore(t *testing.T) {
 	refused(mgr, "watch-only", wo.GetWalletID(), spend, startup, ErrWatchOnly)
 }
 
+// TestTurnOnServerOutOfReach: a turn-on refused because the VARDEX server is
+// out of reach removes the DEX data it made while core was uninitialized, so
+// no start or startup password change starts core for it, and keeps the data
+// of a turn-on cut short after core was initialized, which a turn-on resumes.
+func TestTurnOnServerOutOfReach(t *testing.T) {
+	const spend, startup = "spending pass", "startup pass"
+	host := vardexHosts[utils.Simulation]
+	vardexHosts[utils.Simulation] = "127.0.0.1:1" // nothing listens there
+	t.Cleanup(func() { vardexHosts[utils.Simulation] = host })
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	if err := mgr.SetStartupPassphrase(startup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outOfReach := func(what string, wantData bool) {
+		t.Helper()
+		if err := mgr.TurnOnTrading(a.GetWalletID(), spend, startup); err == nil {
+			t.Fatalf("%s: turn-on passed with the server out of reach", what)
+		}
+		if mgr.TradingWalletID() != -1 || mgr.dex.core != nil {
+			t.Errorf("%s: trading on or core running after the refusal", what)
+		}
+		if _, err := os.Stat(mgr.dexDir()); (err == nil) != wantData {
+			t.Errorf("%s: DEX data there %v, want %v", what, err == nil, wantData)
+		}
+	}
+	outOfReach("core uninitialized", false)
+
+	// A turn-on cut short after core was initialized from this wallet's seed.
+	seed, err := mgr.DEXAppSeed(a.GetWalletID(), spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.InitializeClient([]byte(startup), &seed); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	outOfReach("turn-on cut short", true)
+}
+
 // TestVARDEXHosts checks that the testnet and simnet VARDEX servers have
 // their self-signed TLS certificates in core's CertStore: core trusts only
 // the system's CAs and that certificate, so it refuses a server without one.
@@ -548,6 +600,9 @@ func TestResetTrading(t *testing.T) {
 		t.Errorf("check with no DEX data: %v, %v", dust, err)
 	}
 	data("check with no DEX data", false)
+	mgr.dex.turnOn.Lock()
+	inUse("during a turn-on", true)
+	mgr.dex.turnOn.Unlock()
 	if err := mgr.ResetTrading("any"); err != nil {
 		t.Errorf("reset with no DEX folder: %v", err)
 	}

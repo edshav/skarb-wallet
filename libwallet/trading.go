@@ -83,8 +83,8 @@ func (mgr *AssetsManager) TradingWalletID() int {
 // account and a native wallet for each other coin the VARDEX server lists.
 // The refusals that need no DEX client come first, so a refused turn-on
 // leaves no DEX data. A VARDEX server out of reach is found only after core
-// has started, so it leaves the trading account and an uninitialized DEX
-// database behind; a later turn-on reuses both.
+// has started; the refusal then removes the DEX data core made, and leaves
+// the trading account, which a later turn-on reuses.
 //
 // Trading counts as on once the VAR wallet exists. A turn-on cut short
 // before that, with the DEX client already initialized from this wallet's
@@ -144,10 +144,18 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 	// could bind another wallet's account at the next turn-on.
 	defer func() {
 		if err != nil && mgr.TradingWalletID() == -1 {
+			// Uninitialized, core holds no seed, account or bond: its data
+			// goes, so a later start or startup password change finds none.
+			fresh := !c.IsInitialized()
 			mgr.stopCore(false)
 			// Core locks its wallets as it stops; this covers a lock that
 			// failed there. An account already locked returns an error, ignored.
 			_ = dcrw.LockAccount(context.Background(), acct)
+			if fresh {
+				if derr := mgr.deleteTradingData(); derr != nil {
+					log.Errorf("Removing the DEX data of a turn-on that failed: %v", derr)
+				}
+			}
 		}
 	}()
 	// Needs no credentials, so a server out of reach leaves core as it was.

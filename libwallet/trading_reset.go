@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"decred.org/dcrdex/client/comms"
 	"decred.org/dcrdex/client/core"
 	"decred.org/dcrdex/dex"
 	"github.com/asdine/storm"
@@ -206,7 +205,9 @@ func tradingBlockers(c *core.Core, appPW []byte, loggedIn bool, dexDir string) (
 				blocked.Bonds = append(blocked.Bonds, TradingBond{Symbol: coinSymbol(b.AssetID), Atoms: b.Amount, RefundAfter: time.Unix(int64(b.LockTime), 0)})
 			}
 		}
-		blocked.ServerUnreached = blocked.ServerUnreached || len(bonds) > 0 && !x.Disabled && x.ConnectionStatus != comms.Connected
+		// Core refunds bonds by the last server config it holds; with none,
+		// Exchange lists no bond assets.
+		blocked.ServerUnreached = blocked.ServerUnreached || len(bonds) > 0 && !x.Disabled && len(x.BondAssets) == 0
 	}
 	for _, assetID := range nativeWallets {
 		st := c.WalletState(assetID)
@@ -246,6 +247,11 @@ func tradingBlockers(c *core.Core, appPW []byte, loggedIn bool, dexDir string) (
 // on, or a turn-on cut short after core was initialized. Settings' wipe of the
 // network's data is refused then: only a reset checks swaps and bonds first.
 func (mgr *AssetsManager) TradingDataInUse() (bool, error) {
+	// A turn-on running may initialize core, or be removing its data.
+	if !mgr.dex.turnOn.TryLock() {
+		return true, nil
+	}
+	defer mgr.dex.turnOn.Unlock()
 	var inUse bool
 	_, err := mgr.withDEX(func(c *core.Core) error {
 		inUse = c.IsInitialized()

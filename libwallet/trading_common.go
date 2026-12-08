@@ -77,8 +77,9 @@ type TradingResetBlockedError struct {
 	Match  bool // a match core still swaps, redeems or refunds
 	Booked bool // an order booked or placed, with no match active
 	Bonds  []TradingBond
-	// ServerUnreached: the VARDEX server is not connected and the account is
-	// enabled, so disabling the account is a way out for the bonds too.
+	// ServerUnreached: core lists no bond assets for the server, so it does not
+	// refund a bond: it has not reached the server since it started. With the
+	// account enabled, disabling it is a way out for the bonds too.
 	ServerUnreached bool
 	Balances        []TradingCoin // BTC and LTC balances core can send out
 	// NotOpened: coins of the swaps in core's database whose wallet core did
