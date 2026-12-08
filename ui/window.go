@@ -248,6 +248,12 @@ func (win *Window) HandleEvents() {
 		signal.Notify(done, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
 	}
 
+	// While a DEX match is active, hold off the computer's idle sleep; idle
+	// timeouts are minutes, so a check every 15 s is enough.
+	go win.load.Device.KeepAwakeWhile(win.ctx, 15*time.Second, func() bool {
+		return len(win.load.AssetsManager.ActiveMatches()) > 0
+	})
+
 	var shuttingDown atomic.Bool
 
 	doShutdown := func() {

@@ -1129,6 +1129,7 @@ const (
 	StrSwapWarnNetwork                       = "swapWarnNetwork"
 	StrSwapWarnKeepNetwork                   = "swapWarnKeepNetwork"
 	StrSwapWarnSwitch                        = "swapWarnSwitch"
+	StrCannotKeepAwake                       = "cannotKeepAwake"
 	StrAppRestartToApply                     = "appRestartToApply"
 	StrDateAtTime                            = "dateAtTime"
 	StrImminent                              = "imminent"
