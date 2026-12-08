@@ -428,6 +428,9 @@ void gio_viewSetHandle(CFTypeRef viewRef, uintptr_t handle) {
 	[NSApp activateIgnoringOtherApps:YES];
 	gio_onFinishLaunching();
 }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+	return gio_onShouldTerminate() ? NSTerminateNow : NSTerminateCancel;
+}
 @end
 
 void gio_main() {

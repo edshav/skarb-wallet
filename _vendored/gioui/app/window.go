@@ -655,6 +655,10 @@ func (w *Window) processEvent(e event.Event) bool {
 			q <- struct{}{}
 			<-q
 		}
+		// Skarb's patch: a window opened again after this starts its own
+		// timer and animation.
+		w.timer.quit, w.timer.update = nil, nil
+		w.animating = false
 		w.coalesced.destroy = &e2
 	case ViewEvent:
 		if !e2.Valid() && w.gpu != nil {

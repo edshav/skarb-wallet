@@ -993,6 +993,19 @@ func gio_onFinishLaunching() {
 	close(launched)
 }
 
+// ShouldTerminate, when set, is asked on the main thread when macOS asks the
+// app to terminate (the app menu's Quit, Cmd+Q, a logout): false cancels it.
+// It blocks the main thread while it runs. Skarb's patch: Gio has no event for this.
+var ShouldTerminate func() bool
+
+//export gio_onShouldTerminate
+func gio_onShouldTerminate() C.int {
+	if ShouldTerminate == nil || ShouldTerminate() {
+		return 1
+	}
+	return 0
+}
+
 func newWindow(win *callbacks, options []Option) {
 	<-launched
 	res := make(chan struct{})
