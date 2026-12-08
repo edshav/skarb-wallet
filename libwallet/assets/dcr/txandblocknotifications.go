@@ -14,16 +14,23 @@ import (
 // into traceable [WARN] lines pointing at the offending listener.
 const slowListenerWatchdog = 2 * time.Second
 
+// txListenerStopTimeout bounds how long a sync cancel waits for its
+// transaction listeners to return before the wallet is unloaded.
+const txListenerStopTimeout = 10 * time.Second
+
 func (asset *Asset) listenForTransactions() {
 	// Taken here, on the syncer's callback: a shutdown unloads the wallet once
 	// the syncer has stopped, which the goroutine below may outlive.
 	n := asset.Internal().DCR.NtfnServer.TransactionNotifications()
 	// This sync's channel: once it ends, resetSyncData sets the field to nil,
 	// on which the goroutine would wait for good.
-	asset.syncData.mu.RLock()
+	done := make(chan struct{})
+	asset.syncData.mu.Lock()
 	canceled := asset.syncData.syncCanceled
-	asset.syncData.mu.RUnlock()
+	asset.syncData.txListenersDone = append(asset.syncData.txListenersDone, done)
+	asset.syncData.mu.Unlock()
 	go func() {
+		defer close(done)
 		// On every return: a client left registered and unread blocks the
 		// wallet's next notification, and this registration with it.
 		defer n.Done()

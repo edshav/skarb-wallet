@@ -738,11 +738,15 @@ func (wallet *Wallet) ChangePrivatePassphraseForWallet(oldPrivatePassphrase, new
 		return utils.TranslateError(err)
 	}
 
+	oldMnemonic, oldType := wallet.EncryptedMnemonic, wallet.PrivatePassphraseType
 	wallet.EncryptedMnemonic = encryptedMnemonic
 	wallet.PrivatePassphraseType = privatePassphraseType
 	err = wallet.db.Save(wallet)
 	if err != nil {
 		log.Errorf("error saving wallet-[%d] to database after passphrase change: %v", wallet.ID, err)
+		// The seed and type stay as stored, under the old passphrase, so a
+		// later save does not write a seed the wallet's passphrase cannot open.
+		wallet.EncryptedMnemonic, wallet.PrivatePassphraseType = oldMnemonic, oldType
 
 		err2 := wallet.changePrivatePassphrase(newPassphrase, oldPassphrase)
 		if err2 != nil {

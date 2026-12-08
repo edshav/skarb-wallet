@@ -34,6 +34,9 @@ type SyncData struct {
 	cancelSync   context.CancelFunc
 	cancelRescan context.CancelFunc
 	syncCanceled chan struct{}
+	// Closed by each transaction listener of this sync as it returns, so a
+	// cancel can wait for them before the wallet is unloaded.
+	txListenersDone []chan struct{}
 
 	bestBlockHeight int32 // Synced peers best block height.
 
@@ -368,6 +371,7 @@ func (asset *Asset) CancelSync() {
 		// When sync terminates and syncer.Run returns, we will get notified on this channel.
 		<-asset.syncData.syncCanceled
 	}
+	asset.waitTxListeners()
 
 	// Indicate that the sync shutdown process is fully complete.
 	asset.EndSyncShuttingDown()
@@ -574,4 +578,24 @@ func (asset *Asset) DiscoverUsage(gapLimit uint32) error {
 	}()
 
 	return nil
+}
+
+// waitTxListeners waits for the transaction listeners of the canceled sync to
+// return, so none reads the wallet after it is unloaded. A listener still busy
+// after txListenerStopTimeout is logged and left, rather than holding up the
+// shutdown.
+func (asset *Asset) waitTxListeners() {
+	asset.syncData.mu.Lock()
+	listeners := asset.syncData.txListenersDone
+	asset.syncData.txListenersDone = nil
+	asset.syncData.mu.Unlock()
+	timeout := time.After(txListenerStopTimeout)
+	for _, done := range listeners {
+		select {
+		case <-done:
+		case <-timeout:
+			log.Warnf("[%d] Transaction listener still busy after %s", asset.ID, txListenerStopTimeout)
+			return
+		}
+	}
 }
