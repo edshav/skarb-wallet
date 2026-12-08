@@ -66,6 +66,11 @@ type AssetsManager struct {
 	// dex is the DEX client, which runs only with trading on.
 	dex dexState
 
+	// passChange is held through a spending passphrase change, which on
+	// the trading wallet spans the wallet, its trading account and the DEX
+	// client: Shutdown waits for it, so a quit does not leave them apart.
+	passChange sync.Mutex
+
 	NeedMigrate bool
 }
 
@@ -225,6 +230,8 @@ func (mgr *AssetsManager) listenForShutdown() {
 func (mgr *AssetsManager) Shutdown() {
 	log.Info("Shutting down libwallet")
 
+	mgr.passChange.Lock()
+	mgr.passChange.Unlock() //nolint:staticcheck // waits for a change in progress
 	mgr.shuttingDown <- true
 
 	// The DEX client uses the trading wallet, so it stops first.

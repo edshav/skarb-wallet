@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -378,12 +379,27 @@ func TestRefusedTurnOnLeavesNoBinding(t *testing.T) {
 	// The mark lost, core restarted: core holds a's VAR wallet, trading off.
 	mgr.appConfigDelete(tradingWalletKey)
 	mgr.stopCore(false)
+	// A spending passphrase change meanwhile: with trading off it leaves
+	// core's stored password as it was, so the resumed turn-on must set it.
+	const spend2 = "resumed spending pass"
+	if err := mgr.ChangeSpendingPassphrase(a.GetWalletID(), hSpend, spend2, hStartup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup); err != ErrTradingSetUp {
 		t.Fatalf("turn-on with another wallet: %v, want %v", err, ErrTradingSetUp)
 	}
-	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err != nil {
+	if err := mgr.TurnOnTrading(a.GetWalletID(), spend2, hStartup); err != nil {
 		t.Fatalf("resumed turn-on: %v", err)
+	}
+	acct := uint32(a.ReadInt32ConfigValueForKey(tradingAccountKey, -1))
+	if unlocked, _ := a.Internal().DCR.AccountUnlocked(context.Background(), acct); unlocked {
+		if err := a.Internal().DCR.LockAccount(context.Background(), acct); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mgr.dex.core.OpenWallet(mon.BipID, []byte(hStartup)); err != nil {
+		t.Errorf("core unlocking the account after the resumed turn-on: %v", err)
 	}
 	addr, err := mgr.dex.core.NewDepositAddress(mon.BipID)
 	if err != nil {
@@ -646,9 +662,14 @@ func (h *tradingHarness) settle(t *testing.T) {
 }
 
 // send sends atoms of VAR from the trading account to the alpha wallet, with
-// utxos picked or, if nil, Skarb's own selection.
+// utxos picked or, if nil, Skarb's own selection. Its own selection takes
+// only coins 2 blocks deep, so send settles first; picked coins are the
+// caller's, and settling would mine what spends them.
 func (h *tradingHarness) send(t *testing.T, atoms int64, utxos []*sharedW.UnspentOutput) (string, error) {
 	t.Helper()
+	if utxos == nil {
+		h.settle(t)
+	}
 	if err := h.w.NewUnsignedTx(int32(h.acct), utxos); err != nil {
 		t.Fatal(err)
 	}
@@ -788,7 +809,7 @@ func TestTradingAccountSends(t *testing.T) {
 
 // TestTradingAccountSKA: 1000 SKA1 in the trading account, which read as VAR
 // would be 1000 VAR, far over what the test funds. Core's VAR balance leaves
-// it out and its history reads no SKA1 amount as VAR; an order over the
+// it out and its history lists no SKA1 transaction; an order over the
 // account's VAR is refused for funds, and a smaller one is funded from VAR
 // outputs; Skarb's own VAR and SKA1 sends from the account each stay in their
 // coin.
@@ -822,17 +843,37 @@ func TestTradingAccountSKA(t *testing.T) {
 	if total := bal.Available + bal.Locked + bal.Immature; total >= tooMuch {
 		t.Errorf("core's VAR balance %d counts the SKA1", total)
 	}
-	hist, err := h.core.TxHistory(mon.BipID, 0, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Core lists the SKA1 receipt in its VAR history, as a receive of 0 VAR;
-	// what matters here is that no amount reads the SKA1 as VAR.
-	for _, tx := range hist {
-		if tx.Amount >= tooMuch {
-			t.Errorf("core's VAR history reads the SKA1 as VAR: %+v", tx)
+	// noSKAInHistory pays the account VAR after the SKA1 transactions and
+	// waits for core's VAR history to list it, so core's scan has passed
+	// them, then checks it lists none of them.
+	noSKAInHistory := func(skaTxids ...string) {
+		t.Helper()
+		control, _, _ := strings.Cut(h.fund(t, 0.1, 0), ":")
+		var listed []string
+		waitFor(t, "core's VAR history to list a later VAR payment", 2*time.Minute, func() bool {
+			hist, err := h.core.TxHistory(mon.BipID, 0, nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed = listed[:0]
+			seen := false
+			for _, tx := range hist {
+				seen = seen || tx.ID == control
+				if slices.Contains(skaTxids, tx.ID) || tx.Amount >= tooMuch {
+					listed = append(listed, fmt.Sprintf("%+v", tx))
+				}
+			}
+			if !seen {
+				mineVAR(t, 1)
+				time.Sleep(2 * time.Second)
+			}
+			return seen
+		})
+		for _, tx := range listed {
+			t.Errorf("core's VAR history lists an SKA1 transaction: %s", tx)
 		}
 	}
+	noSKAInHistory(skaTx)
 
 	// coinTypes are the coin types of a transaction's inputs and outputs.
 	coinTypes := func(txid string) map[cointype.CoinType]bool {
@@ -912,6 +953,7 @@ func TestTradingAccountSKA(t *testing.T) {
 	if cts := coinTypes(skaSend); len(cts) != 1 || !cts[cointype.CoinType(1)] {
 		t.Errorf("SKA1 send: coin types %v", cts)
 	}
+	noSKAInHistory(skaTx, skaSend)
 }
 
 // dexServer stops or starts the dcrdex harness's server, in its tmux window;
@@ -959,7 +1001,12 @@ func (h *tradingHarness) restart(t *testing.T) *tradingHarness {
 		t.Fatal(err)
 	}
 	waitFor(t, "the restarted wallet synced", 2*time.Minute, func() bool { return w.IsSynced() })
-	return &tradingHarness{mgr: mgr, w: w, acct: h.acct, core: mgr.dex.core}
+	c := mgr.dex.core
+	waitFor(t, "core's VAR wallet with peers", time.Minute, func() bool {
+		st := c.WalletState(mon.BipID)
+		return st != nil && st.PeerCount > 0
+	})
+	return &tradingHarness{mgr: mgr, w: w, acct: h.acct, core: c}
 }
 
 // TestSendBeforeServer: with VAR the bond asset and renewal on, and the
@@ -1122,12 +1169,18 @@ func newCounterparty(t *testing.T) (c *core.Core, stop func()) {
 	return c, stop
 }
 
-// TestSwapsAfterSend: after a send from the trading account and Skarb's lock
-// following it, a swap from the account, a redeem into it and a refund to it
-// each succeed: core unlocks the account again for each. Each runs after a
-// send and Skarb's lock since the order was placed (placing it unlocks). Needs the client
-// built with the dcrdex harness's lock times (see the check below).
-func TestSwapsAfterSend(t *testing.T) {
+// swapRig trades VAR/BTC between Skarb (h) and a second DEX client (cp) on
+// the harnesses, one lot at a time, Skarb always the maker.
+type swapRig struct {
+	t      *testing.T
+	h      *tradingHarness
+	cp     *core.Core
+	stopCp func()
+}
+
+// newSwapRig gives Skarb a bond, two VAR coins and BTC, and starts the
+// counterparty. Needs the client built with the dcrdex harness's lock times.
+func newSwapRig(t *testing.T) *swapRig {
 	if dex.LockTimeMaker(dex.Simnet) != 2*time.Minute || dex.LockTimeTaker(dex.Simnet) != time.Minute {
 		t.Fatal("build with the dcrdex harness's lock times: go test -tags harness -ldflags \"-X 'decred.org/dcrdex/dex.testLockTimeTaker=1m' -X 'decred.org/dcrdex/dex.testLockTimeMaker=2m'\"")
 	}
@@ -1143,101 +1196,196 @@ func TestSwapsAfterSend(t *testing.T) {
 	btcCtl(t, "mine-alpha", "1")
 	h.settle(t)
 	cp, stopCp := newCounterparty(t)
+	return &swapRig{t: t, h: h, cp: cp, stopCp: stopCp}
+}
 
+func (r *swapRig) order(c *core.Core, pw string, sell bool) dex.Bytes {
+	r.t.Helper()
+	o, err := c.Trade([]byte(pw), &core.TradeForm{
+		Host: vardexHosts[utils.Simulation], IsLimit: true, Sell: sell, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: 1_000_000,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return o.ID
+}
+
+// match is Skarb's match of order id, nil until there is one.
+func (r *swapRig) match(id dex.Bytes) *core.Match {
+	ord, err := r.h.core.Order(id)
+	if err != nil || len(ord.Matches) == 0 {
+		return nil
+	}
+	return ord.Matches[0]
+}
+
+// mined waits for done, mining a block on each chain every 3 s.
+func (r *swapRig) mined(what string, timeout time.Duration, done func() bool) {
+	r.t.Helper()
+	waitFor(r.t, what, timeout, func() bool {
+		if done() {
+			return true
+		}
+		mineVAR(r.t, 1)
+		btcCtl(r.t, "mine-alpha", "1")
+		time.Sleep(3 * time.Second)
+		return false
+	})
+}
+
+// trade books Skarb's order first, so Skarb is the maker and swaps first,
+// then runs between, if set, then places the counterparty's order, which
+// makes the match.
+func (r *swapRig) trade(skarbSells bool, between func()) dex.Bytes {
+	r.t.Helper()
+	id := r.order(r.h.core, hStartup, skarbSells)
+	waitFor(r.t, "Skarb's order booked", time.Minute, func() bool {
+		ord, err := r.h.core.Order(id)
+		return err == nil && ord.Status == order.OrderStatusBooked
+	})
+	if between != nil {
+		between()
+	}
+	r.order(r.cp, "counterparty pass", !skarbSells)
+	return id
+}
+
+func (r *swapRig) maker(what string, id dex.Bytes) {
+	r.t.Helper()
+	if m := r.match(id); m.Side != order.Maker {
+		r.t.Errorf("%s: Skarb is the %v, want the maker", what, m.Side)
+	}
+}
+
+// redeemed waits for a trade's redeem and checks Skarb was the maker.
+func (r *swapRig) redeemed(what string, id dex.Bytes) {
+	r.t.Helper()
+	r.mined(what+" redeemed", 5*time.Minute, func() bool {
+		m := r.match(id)
+		return m != nil && m.Status >= order.MakerRedeemed
+	})
+	r.maker(what, id)
+}
+
+// refund: Skarb sells VAR to a counterparty that quits once matched, before
+// it can swap; after Skarb's swap and afterSwap, Skarb refunds the swap after
+// its lock time. The counterparty is gone after it.
+func (r *swapRig) refund(between, afterSwap func()) {
+	r.t.Helper()
+	id := r.trade(true, between)
+	waitFor(r.t, "the match", time.Minute, func() bool { return r.match(id) != nil })
+	r.stopCp()
+	r.maker("refund", id)
+	r.mined("Skarb's swap", 2*time.Minute, func() bool { return r.match(id).Swap != nil })
+	if afterSwap != nil {
+		afterSwap()
+	}
+	r.mined("the refund", 6*time.Minute, func() bool { return r.match(id).Refund != nil })
+}
+
+// relock is Skarb's lock of the trading account, which core holds unlocked
+// after placing an order.
+func (h *tradingHarness) relock(t *testing.T) {
+	t.Helper()
 	dcrw := h.w.Internal().DCR
-	ctx := context.Background()
-	// sendAndRelock is a send from the trading account and Skarb's lock after
-	// it, which locks the account core holds unlocked (Trade unlocks it).
+	if unlocked, _ := dcrw.AccountUnlocked(context.Background(), h.acct); unlocked {
+		if err := dcrw.LockAccount(context.Background(), h.acct); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "the trading account locked", 10*time.Second, func() bool {
+		unlocked, _ := dcrw.AccountUnlocked(context.Background(), h.acct)
+		return !unlocked
+	})
+}
+
+// TestSwapsAfterSend: after a send from the trading account and Skarb's lock
+// following it, a swap from the account, a redeem into it and a refund to it
+// each succeed: core unlocks the account again for each. Each runs after a
+// send and Skarb's lock since the order was placed (placing it unlocks).
+func TestSwapsAfterSend(t *testing.T) {
+	r := newSwapRig(t)
+	h := r.h
+	dcrw := h.w.Internal().DCR
+	// A send from the trading account and Skarb's lock after it.
 	sendAndRelock := func() {
 		t.Helper()
-		h.settle(t) // a confirmed coin to send: orders take the others
 		if _, err := h.send(t, 10_000_000, nil); err != nil {
 			t.Fatalf("send: %v", err)
 		}
 		waitFor(t, "Skarb's lock after the send", 10*time.Second, func() bool {
-			unlocked, _ := dcrw.AccountUnlocked(ctx, h.acct)
+			unlocked, _ := dcrw.AccountUnlocked(context.Background(), h.acct)
 			return !unlocked
 		})
 	}
-
-	host := vardexHosts[utils.Simulation]
-	order1 := func(c *core.Core, pw string, sell bool) dex.Bytes {
-		t.Helper()
-		o, err := c.Trade([]byte(pw), &core.TradeForm{
-			Host: host, IsLimit: true, Sell: sell, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: 1_000_000,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return o.ID
-	}
-	match := func(c *core.Core, id dex.Bytes) *core.Match {
-		ord, err := c.Order(id)
-		if err != nil || len(ord.Matches) == 0 {
-			return nil
-		}
-		return ord.Matches[0]
-	}
-	// mined waits for done, mining a block on each chain every 3 s.
-	mined := func(what string, timeout time.Duration, done func() bool) {
-		t.Helper()
-		waitFor(t, what, timeout, func() bool {
-			if done() {
-				return true
-			}
-			mineVAR(t, 1)
-			btcCtl(t, "mine-alpha", "1")
-			time.Sleep(3 * time.Second)
-			return false
-		})
-	}
-	// trade books Skarb's order first, so Skarb is the maker and swaps first.
-	// Placing it unlocks the account, so a send and Skarb's lock follow before
-	// the counterparty's order makes the match.
-	trade := func(skarbSells bool) dex.Bytes {
-		t.Helper()
-		id := order1(h.core, hStartup, skarbSells)
-		waitFor(t, "Skarb's order booked", time.Minute, func() bool {
-			ord, err := h.core.Order(id)
-			return err == nil && ord.Status == order.OrderStatusBooked
-		})
-		sendAndRelock()
-		order1(cp, "counterparty pass", !skarbSells)
-		return id
-	}
-	maker := func(what string, id dex.Bytes) {
-		t.Helper()
-		if m := match(h.core, id); m.Side != order.Maker {
-			t.Errorf("%s: Skarb is the %v, want the maker", what, m.Side)
-		}
-	}
-
 	// Skarb sells VAR: its swap goes out from the trading account.
-	sold := trade(true)
-	mined("the sale redeemed", 5*time.Minute, func() bool {
-		m := match(h.core, sold)
-		return m != nil && m.Status >= order.MakerRedeemed
-	})
-	maker("sale", sold)
-
+	r.redeemed("the sale", r.trade(true, sendAndRelock))
 	// Skarb buys VAR: its redeem pays into the trading account.
-	bought := trade(false)
-	mined("the purchase redeemed", 5*time.Minute, func() bool {
-		m := match(h.core, bought)
-		return m != nil && m.Status >= order.MakerRedeemed
-	})
-	maker("purchase", bought)
+	r.redeemed("the purchase", r.trade(false, sendAndRelock))
+	r.refund(sendAndRelock, sendAndRelock)
+}
 
-	// Skarb sells VAR to a counterparty that quits once matched, before it
-	// can swap; after Skarb's swap, a send and Skarb's lock, Skarb refunds
-	// the swap after its lock time.
-	refunded := trade(true)
-	waitFor(t, "the match", time.Minute, func() bool { return match(h.core, refunded) != nil })
-	stopCp()
-	maker("refund", refunded)
-	mined("Skarb's swap", 2*time.Minute, func() bool { return match(h.core, refunded).Swap != nil })
-	sendAndRelock()
-	mined("the refund", 6*time.Minute, func() bool { return match(h.core, refunded).Refund != nil })
+// TestSwapsAfterPassphraseChange: a change of the trading wallet's spending
+// passphrase also changes the trading account's own and the password the DEX
+// client stores. A match in flight across the change redeems into the
+// account after Skarb's lock; given a wrong startup passphrase the change
+// leaves the wallet as it was; and after the change and Skarb's lock, a login
+// with Skarb's unlock after it, and a swap, redeem and refund each succeed.
+func TestSwapsAfterPassphraseChange(t *testing.T) {
+	const spend2, spend3 = "second spending pass", "third spending pass"
+	r := newSwapRig(t)
+	h := r.h
+	ctx := context.Background()
+	id := h.w.GetWalletID()
+
+	// In flight: Skarb buys VAR; after its BTC swap the passphrase changes
+	// and Skarb locks the account, and the redeem into it needs core to
+	// unlock it with the new one.
+	bought := r.trade(false, nil)
+	r.mined("Skarb's swap", 2*time.Minute, func() bool { m := r.match(bought); return m != nil && m.Swap != nil })
+	if err := h.mgr.ChangeSpendingPassphrase(id, hSpend, spend2, hStartup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatalf("change: %v", err)
+	}
+	h.relock(t)
+	r.redeemed("the purchase in flight", bought)
+
+	// A wrong startup passphrase: refused once the wallet and the account
+	// have changed, and both changed back.
+	if err := h.mgr.ChangeSpendingPassphrase(id, spend2, spend3, "wrong startup pass", sharedW.PassphraseTypePin); err == nil {
+		t.Fatal("change with a wrong startup passphrase accepted")
+	}
+	dcrw := h.w.Internal().DCR
+	if _, err := h.w.DecryptSeed(spend2); err != nil {
+		t.Errorf("stored mnemonic under the old passphrase: %v", err)
+	}
+	if _, err := h.w.DecryptSeed(spend3); err == nil {
+		t.Error("stored mnemonic opens with the refused passphrase")
+	}
+	if err := dcrw.Unlock(ctx, []byte(spend2), nil); err != nil {
+		t.Errorf("wallet under the old passphrase: %v", err)
+	}
+	dcrw.Lock()
+	if got := h.w.GetPrivatePassphraseType(); got != sharedW.PassphraseTypePass {
+		t.Errorf("passphrase type %d", got)
+	}
+	h.relock(t)
+	if err := dcrw.UnlockAccount(ctx, h.acct, []byte(spend2)); err != nil {
+		t.Errorf("trading account under the old passphrase: %v", err)
+	}
+	h.relock(t)
+	if err := h.core.OpenWallet(mon.BipID, []byte(hStartup)); err != nil {
+		t.Errorf("core unlocking the account with its stored password: %v", err)
+	}
+	h.relock(t)
+
+	// A login and Skarb's unlock after it, then a swap, a redeem and a
+	// refund, each with Skarb's lock between the order and the match.
+	r.h = h.restart(t)
+	h = r.h
+	relock := func() { h.relock(t) }
+	r.redeemed("the sale", r.trade(true, relock))
+	r.redeemed("the purchase", r.trade(false, relock))
+	r.refund(relock, relock)
 }
 
 // TestSendAllThenRenewal: with VAR the bond asset and renewal on, a send of

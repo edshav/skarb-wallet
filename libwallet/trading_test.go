@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"decred.org/dcrdex/client/asset/mon"
 	"decred.org/dcrdex/client/core"
+	"github.com/monetarium/monetarium-wallet/wallet"
 
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
 	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
@@ -147,6 +149,324 @@ func TestTradingAccount(t *testing.T) {
 	}
 	if _, err := tradingAccount(w, "new pass"); err == nil {
 		t.Error("account with the old passphrase accepted under the new spending passphrase")
+	}
+}
+
+// TestSpendingPassphraseChange checks the change with trading off: the
+// trading account gets the new passphrase and is left locked, one with no
+// passphrase of its own yet is left as it is, a wallet without one changes
+// alone, and a failure on the account changes the wallet back.
+func TestSpendingPassphraseChange(t *testing.T) {
+	const spend, spend2 = "spending pass", "new pass"
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	newWallet := func(name string) (*dcr.Asset, *wallet.Wallet) {
+		t.Helper()
+		a, err := mgr.CreateNewDCRWallet(name, spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.(*dcr.Asset), a.(*dcr.Asset).Internal().DCR
+	}
+	ctx := context.Background()
+	change := func(w *dcr.Asset, old, new string) error {
+		return mgr.ChangeSpendingPassphrase(w.GetWalletID(), old, new, "", sharedW.PassphraseTypePass)
+	}
+	opens := func(w *dcr.Asset, pass string) bool {
+		_, err := w.DecryptSeed(pass)
+		return err == nil
+	}
+
+	w, dcrw := newWallet("trading")
+	acct, err := tradingAccount(w, spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := change(w, "wrong", spend2); err == nil {
+		t.Fatal("change with a wrong spending passphrase accepted")
+	}
+	if err := change(w, spend, spend2); err != nil {
+		t.Fatal(err)
+	}
+	if unlocked, _ := dcrw.AccountUnlocked(ctx, acct); unlocked {
+		t.Error("trading account left unlocked")
+	}
+	if !opens(w, spend2) || opens(w, spend) {
+		t.Error("stored mnemonic not under the new passphrase")
+	}
+	if err := dcrw.UnlockAccount(ctx, acct, []byte(spend2)); err != nil {
+		t.Errorf("trading account under the new passphrase: %v", err)
+	}
+	dcrw.LockAccount(ctx, acct)
+	if err := dcrw.UnlockAccount(ctx, acct, []byte(spend)); err == nil {
+		t.Error("trading account still opens with the old passphrase")
+	}
+
+	// The account's own passphrase out of step: the account refuses the
+	// old one, and the wallet goes back to it.
+	if err := dcrw.UnlockAccount(ctx, acct, []byte(spend2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := dcrw.SetAccountPassphrase(ctx, acct, []byte("other")); err != nil {
+		t.Fatal(err)
+	}
+	dcrw.LockAccount(ctx, acct)
+	if err := change(w, spend2, "third"); err == nil {
+		t.Fatal("change accepted with the account out of step")
+	}
+	if !opens(w, spend2) || opens(w, "third") {
+		t.Error("stored mnemonic not back under the old passphrase")
+	}
+	if err := dcrw.Unlock(ctx, []byte(spend2), nil); err != nil {
+		t.Errorf("wallet not back under the old passphrase: %v", err)
+	}
+	dcrw.Lock()
+
+	// Marked, with no passphrase of its own yet: left so.
+	w2, dcrw2 := newWallet("bare")
+	bare, err := w2.CreateNewAccount("bare", spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2.SetInt32ConfigValueForKey(tradingAccountKey, bare)
+	if err := change(w2, spend, spend2); err != nil {
+		t.Fatal(err)
+	}
+	if has, _ := dcrw2.AccountHasPassphrase(ctx, uint32(bare)); has {
+		t.Error("account with no passphrase of its own got one")
+	}
+
+	// No trading account.
+	w3, _ := newWallet("plain")
+	if err := change(w3, spend, spend2); err != nil || !opens(w3, spend2) {
+		t.Errorf("plain change: %v", err)
+	}
+
+	// The account unlocked on entry: left unlocked, under the new passphrase.
+	w4, dcrw4 := newWallet("unlocked")
+	acct4, err := tradingAccount(w4, spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dcrw4.UnlockAccount(ctx, acct4, []byte(spend)); err != nil {
+		t.Fatal(err)
+	}
+	if err := change(w4, spend, spend2); err != nil {
+		t.Fatal(err)
+	}
+	if unlocked, _ := dcrw4.AccountUnlocked(ctx, acct4); !unlocked {
+		t.Error("trading account unlocked on entry left locked")
+	}
+	dcrw4.LockAccount(ctx, acct4)
+	if err := dcrw4.UnlockAccount(ctx, acct4, []byte(spend2)); err != nil {
+		t.Errorf("trading account unlocked on entry, under the new passphrase: %v", err)
+	}
+}
+
+// TestTradingWalletPassphraseChange checks the trading wallet's change with
+// the trading account locked on entry, as the settings dialog leaves it, with
+// core running and not: the wallet, the account and core's stored password
+// move to the new passphrase; a change given a wrong startup passphrase then
+// leaves all three on it. No VARDEX server: core is set up by hand.
+func TestTradingWalletPassphraseChange(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		t.Run(map[bool]string{true: "core running", false: "core not running"}[running], func(t *testing.T) {
+			const spend, spend2, spend3, startup = "spending pass", "new pass", "third pass", "startup pass"
+			dir := t.TempDir()
+			mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(mgr.Shutdown)
+			a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := a.(*dcr.Asset)
+			ctx := context.Background()
+			dcrw := w.Internal().DCR
+			acct, err := tradingAccount(w, spend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mon.SetHostWallet(dcrw, hostSyncer{dcrw}, acct)
+			c, err := mgr.startDEX()
+			if err != nil {
+				t.Fatal(err)
+			}
+			appPW := []byte(startup)
+			if _, err := c.InitializeClient(appPW, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Login(appPW); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.CreateWallet(appPW, []byte(spend), &core.WalletForm{AssetID: mon.BipID, Type: mon.WalletTypeHost, Config: map[string]string{}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
+				t.Fatal(err)
+			}
+			if !running {
+				mgr.stopCore(false)
+			}
+			// The dialog's check of the current passphrase locks every account.
+			if err := w.UnlockWallet(spend); err != nil {
+				t.Fatal(err)
+			}
+			w.LockWallet()
+
+			// on checks the wallet, the account and core's stored password
+			// open with pass and not with not.
+			on := func(when, pass, not string) {
+				t.Helper()
+				if _, err := w.DecryptSeed(pass); err != nil {
+					t.Errorf("%s: stored mnemonic under %q: %v", when, pass, err)
+				}
+				if _, err := w.DecryptSeed(not); err == nil {
+					t.Errorf("%s: stored mnemonic opens with %q", when, not)
+				}
+				if unlocked, _ := dcrw.AccountUnlocked(ctx, acct); unlocked {
+					dcrw.LockAccount(ctx, acct)
+				}
+				if err := dcrw.UnlockAccount(ctx, acct, []byte(not)); err == nil {
+					t.Errorf("%s: trading account opens with %q", when, not)
+				}
+				if err := dcrw.UnlockAccount(ctx, acct, []byte(pass)); err != nil {
+					t.Errorf("%s: trading account under %q: %v", when, pass, err)
+				}
+				dcrw.LockAccount(ctx, acct)
+				if _, err := mgr.withDEX(func(c *core.Core) error { return c.OpenWallet(mon.BipID, appPW) }); err != nil {
+					t.Errorf("%s: core unlocking the account with its stored password: %v", when, err)
+				}
+				if !running {
+					dcrw.LockAccount(ctx, acct)
+				}
+			}
+
+			if err := mgr.ChangeSpendingPassphrase(w.GetWalletID(), spend, spend2, startup, sharedW.PassphraseTypePass); err != nil {
+				t.Fatalf("change: %v", err)
+			}
+			// With core running, its refresh leaves the account unlocked, as
+			// while trading runs; else the account is locked again.
+			if unlocked, _ := dcrw.AccountUnlocked(ctx, acct); unlocked != running {
+				t.Errorf("trading account unlocked %v after the change, want %v", unlocked, running)
+			}
+			on("after the change", spend2, spend)
+
+			// Another wallet with a trading account: its change leaves the
+			// DEX's password and wallet alone.
+			a2, err := mgr.CreateNewDCRWallet("other", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w2 := a2.(*dcr.Asset)
+			if _, err := tradingAccount(w2, spend); err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.ChangeSpendingPassphrase(w2.GetWalletID(), spend, spend3, startup, sharedW.PassphraseTypePass); err != nil {
+				t.Fatalf("other wallet's change: %v", err)
+			}
+			on("after another wallet's change", spend2, spend3)
+
+			// The trading wallet's account mark gone: refused, nothing changed.
+			w.DeleteUserConfigValueForKey(tradingAccountKey)
+			if err := mgr.ChangeSpendingPassphrase(w.GetWalletID(), spend2, spend3, startup, sharedW.PassphraseTypePass); !errors.Is(err, ErrTradingWalletUnusable) {
+				t.Errorf("change with no account mark: %v, want %v", err, ErrTradingWalletUnusable)
+			}
+			w.SetInt32ConfigValueForKey(tradingAccountKey, int32(acct))
+			on("after the refused change with no mark", spend2, spend3)
+			if err := mgr.ChangeSpendingPassphrase(w.GetWalletID(), spend2, spend3, "wrong startup pass", sharedW.PassphraseTypePin); err == nil {
+				t.Fatal("change with a wrong startup passphrase accepted")
+			}
+			on("after the refused change", spend2, spend3)
+			if got := w.GetPrivatePassphraseType(); got != sharedW.PassphraseTypePass {
+				t.Errorf("passphrase type after the refused change: %d", got)
+			}
+		})
+	}
+}
+
+// TestStartTradingPasswordMismatch checks a start after a crash in a spending
+// passphrase change, with the wallet and the trading account on the new
+// passphrase and the DEX's stored password on the old: it fails as a mismatch,
+// a wrong startup passphrase does not, and another change repairs it.
+func TestStartTradingPasswordMismatch(t *testing.T) {
+	const spend, spend2, spend3, startup = "spending pass", "new pass", "third pass", "startup pass"
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := a.(*dcr.Asset)
+	dcrw := w.Internal().DCR
+	acct, err := tradingAccount(w, spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mon.SetHostWallet(dcrw, hostSyncer{dcrw}, acct)
+	c, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	appPW := []byte(startup)
+	if _, err := c.InitializeClient(appPW, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Login(appPW); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CreateWallet(appPW, []byte(spend), &core.WalletForm{AssetID: mon.BipID, Type: mon.WalletTypeHost, Config: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	// Another VAR unlock failure is not a mismatch: the VAR wallet disabled.
+	if err := c.ToggleWalletStatus(mon.BipID, true); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	if err := mgr.StartTrading(startup, nil); err == nil || errors.Is(err, ErrTradingPasswordMismatch) {
+		t.Errorf("start with the VAR wallet disabled: %v, want another error", err)
+	}
+	if c, err = mgr.startDEX(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ToggleWalletStatus(mon.BipID, false); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	dcrw.LockAccount(context.Background(), acct)
+
+	// The crash: the wallet and the account changed, the DEX's step not run.
+	if err := w.ChangePrivatePassphraseForWallet(spend, spend2, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setAccountPassphrase(w, acct, spend, spend2); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mgr.StartTrading("wrong startup pass", nil); err == nil || errors.Is(err, ErrTradingPasswordMismatch) {
+		t.Errorf("start with a wrong startup passphrase: %v, want another error", err)
+	}
+	if err := mgr.StartTrading(startup, nil); !errors.Is(err, ErrTradingPasswordMismatch) {
+		t.Fatalf("start after the crash: %v, want %v", err, ErrTradingPasswordMismatch)
+	}
+	if err := mgr.ChangeSpendingPassphrase(w.GetWalletID(), spend2, spend3, startup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatalf("repairing change: %v", err)
+	}
+	if err := mgr.StartTrading(startup, nil); err != nil {
+		t.Fatalf("start after the repairing change: %v", err)
 	}
 }
 

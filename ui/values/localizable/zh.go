@@ -879,7 +879,6 @@ const ZH = `
 "destinationWallet" = "目标钱包"
 "switchToMainnet" = "切换到主网"
 "switchToTestnet" = "切换到测试网"
-"updateDEXWalletPasswordReason" = "您的 %s 钱包 (%s) 已连接到您的 DEX 账户。请提供您的 DEX 密码以更新 DEX 的新钱包密码。"
 "loginDEXForActiveOrdersOrExpiredBonds" = "您有一个或多个未完成订单和/或过期的保证金等待退款，请立即登录 DEX！"
 "walletsNeedToSync" = "钱包需要同步"
 "walletsNeedToSyncMsg" = "以下由 DEX 客户端使用的钱包需要同步以结算活跃交易或退款过期的保证金：%s"

@@ -23,6 +23,11 @@ var (
 	ErrTradingNotRunning         = errors.New(utils.ErrTradingNotRunning)
 	ErrTradingNoBondReserve      = errors.New(utils.ErrTradingNoBondReserve)
 	ErrTradingNoServer           = errors.New(utils.ErrTradingNoServer)
+
+	// ErrTradingPasswordMismatch: the VAR wallet password the DEX stores did
+	// not unlock the trading account, as after a crash during a spending
+	// passphrase change; another change repairs it.
+	ErrTradingPasswordMismatch = errors.New("the DEX's VAR wallet password did not unlock the trading account")
 )
 
 // The stages of the DEX login at start, for StartTrading's stage callback.

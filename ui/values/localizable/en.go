@@ -1014,7 +1014,6 @@ const EN = `
 "unsupportedWallet" = "(unsupported wallet: %s)"
 "balanceError" = "balance error: %v"
 "switchToTestnet" = "Switch to Testnet"
-"updateDEXWalletPasswordReason" = "Your %s wallet (%s) is connected to your DEX account. Please provide your DEX password to update DEX with the new wallet password."
 "loginDEXForActiveOrdersOrExpiredBonds" = "You have one or more active orders and/or expired bonds waiting to be refunded, login to DEX now!"
 "walletsNeedToSync" = "Wallet(s) need to sync"
 "walletsNeedToSyncMsg" = "The following wallet(s) used by the DEX client needs to sync to settle active trade(s) or refund expired bonds: %s"
@@ -1104,5 +1103,7 @@ const EN = `
 "tradingNotRunningSend" = "Trading is not running this session: sends from the trading account are paused."
 "tradingNoBondReserve" = "Trading is still setting aside the next bond: try the send again in a minute."
 "tradingNoServer" = "Trading cannot reach the server yet, so it cannot tell what the next bond needs: sends from the trading account wait until it does, or until the VARDEX account is disabled (Bond)."
+"tradingSpendingPassReason" = "This wallet trades on VARDEX. Enter the startup password so trading keeps working with the new spending passphrase."
+"tradingPasswordMismatch" = "The trading account's password did not match. If Skarb closed during a spending passphrase change, choose Continue without trading, change the spending passphrase again, then restart Skarb: trading then starts."
 "tradingSendOver" = "Trading keeps the rest of this account for orders and bonds: at most %s can be sent, fee included."
 `
