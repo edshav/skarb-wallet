@@ -29,6 +29,7 @@ import (
 // vardexHosts is the VARDEX server of each network. Core takes its TLS
 // certificate from its CertStore. A network with none has no trading.
 var vardexHosts = map[utils.NetworkType]string{
+	utils.Testnet:    "vardex.testnet.monetarium.online:7232",
 	utils.Simulation: "127.0.0.1:17273", // monetarium-dex's simnet harness
 }
 
@@ -144,8 +145,8 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 	defer func() {
 		if err != nil && mgr.TradingWalletID() == -1 {
 			mgr.stopCore(false)
-			// Core may have unlocked the account and does not lock it as it
-			// stops; an account already locked returns an error, ignored.
+			// Core locks its wallets as it stops; this covers a lock that
+			// failed there. An account already locked returns an error, ignored.
 			_ = dcrw.LockAccount(context.Background(), acct)
 		}
 	}()
