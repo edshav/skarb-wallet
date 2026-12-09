@@ -70,11 +70,11 @@ func TestTradingFlow(t *testing.T) {
 }
 
 // TestTurnOnProgress checks the turn-on's progress rows: the login, then a
-// row per wallet core syncs, then restoring the VARDEX account, each with
-// its state.
+// row per wallet core syncs, each with its state. No restoring row: nothing
+// reports that stage until step 7.
 func TestTurnOnProgress(t *testing.T) {
-	login, restoring := values.String(values.StrLoggingInToVARDEX), values.String(values.StrRestoringVARDEXAccount)
-	done, waiting := values.String(values.StrDone), values.String(values.StrTradingWaiting)
+	login := values.String(values.StrLoggingInToVARDEX)
+	done := values.String(values.StrDone)
 	btc, ltc := values.StringF(values.StrTradingCoinWallet, "BTC"), values.StringF(values.StrTradingCoinWallet, "LTC")
 	syncs := []libwallet.WalletSync{{Symbol: "BTC", Progress: 0.456}, {Symbol: "LTC", Progress: 1, Synced: true}}
 	for _, c := range []struct {
@@ -83,12 +83,11 @@ func TestTurnOnProgress(t *testing.T) {
 		syncs []libwallet.WalletSync
 		want  []progressRow
 	}{
-		{"not reported yet", "", nil, []progressRow{{login, ""}, {restoring, waiting}}},
-		{"login", libwallet.TradingStageLogin, nil, []progressRow{{login, ""}, {restoring, waiting}}},
-		{"login, server", libwallet.TradingStageServer, nil, []progressRow{{login, ""}, {restoring, waiting}}},
+		{"not reported yet", "", nil, []progressRow{{login, ""}}},
+		{"login", libwallet.TradingStageLogin, nil, []progressRow{{login, ""}}},
+		{"login, server", libwallet.TradingStageServer, nil, []progressRow{{login, ""}}},
 		{"sync", libwallet.TradingStageSync, syncs, []progressRow{{login, done},
-			{btc, values.StringF(values.StrTradingSyncing, 45)}, {ltc, done}, {restoring, waiting}}},
-		{"restoring", libwallet.TradingStageRestoring, syncs, []progressRow{{login, done}, {btc, done}, {ltc, done}, {restoring, ""}}},
+			{btc, values.StringF(values.StrTradingSyncing, 45)}, {ltc, done}}},
 	} {
 		if got := turnOnRows(c.stage, c.syncs); fmt.Sprint(got) != fmt.Sprint(c.want) {
 			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)

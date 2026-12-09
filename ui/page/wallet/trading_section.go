@@ -124,28 +124,24 @@ type progressRow struct {
 }
 
 // turnOnRows is the turn-on's progress at stage, syncs the wallets' last
-// reported sync: the login, a row per wallet synced, restoring the VARDEX
-// account.
+// reported sync: the login and a row per wallet synced. libwallet sends the
+// sync stage with step 7, which also brings the restoring row; until then
+// only the login row shows, with no Done.
 func turnOnRows(stage string, syncs []libwallet.WalletSync) []progressRow {
 	done := values.String(values.StrDone)
-	pastLogin := stage == libwallet.TradingStageSync || stage == libwallet.TradingStageRestoring
 	login := progressRow{label: values.String(values.StrLoggingInToVARDEX)}
-	if pastLogin {
+	if stage == libwallet.TradingStageSync {
 		login.status = done
 	}
 	rows := []progressRow{login}
 	for _, w := range syncs {
 		row := progressRow{values.StringF(values.StrTradingCoinWallet, w.Symbol), values.StringF(values.StrTradingSyncing, int(w.Progress*100))}
-		if w.Synced || stage == libwallet.TradingStageRestoring {
+		if w.Synced {
 			row.status = done
 		}
 		rows = append(rows, row)
 	}
-	restoring := progressRow{values.String(values.StrRestoringVARDEXAccount), values.String(values.StrTradingWaiting)}
-	if stage == libwallet.TradingStageRestoring {
-		restoring.status = ""
-	}
-	return append(rows, restoring)
+	return rows
 }
 
 // TradingGroupShown is whether the sidebar shows the Trading group: with
