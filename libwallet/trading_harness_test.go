@@ -92,8 +92,27 @@ func shutdown(mgr *AssetsManager) {
 	}
 }
 
+// freshTips mines a block on the BTC or LTC harness whose tip is nearly a
+// day old: neutrino counts a chain whose newest header is over 24 hours old
+// as not current and fetches no filter headers, so the DEX's wallet for it
+// never syncs, and the tests mine those chains only now and then.
+func freshTips(t *testing.T) {
+	t.Helper()
+	for _, chain := range []string{"btc", "ltc"} {
+		var hdr struct{ Time int64 }
+		raw := nativeCtl(t, chain, "alpha", "getblockheader", nativeCtl(t, chain, "alpha", "getbestblockhash"))
+		if err := json.Unmarshal([]byte(raw), &hdr); err != nil {
+			t.Fatalf("%s tip header %q: %v", chain, raw, err)
+		}
+		if time.Since(time.Unix(hdr.Time, 0)) > 23*time.Hour {
+			nativeCtl(t, chain, "mine-alpha", "1")
+		}
+	}
+}
+
 func newHarnessManager(t *testing.T) *AssetsManager {
 	t.Helper()
+	freshTips(t)
 	dir := t.TempDir()
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
 	if err != nil {
@@ -122,6 +141,29 @@ func newTradingHarness(t *testing.T) *tradingHarness {
 		})
 	}
 	return h
+}
+
+// cancelBooked cancels an order and waits until core no longer has it
+// booked: a core stopped first leaves the cancel's preimage request
+// unanswered, and the server keeps the order booked until its disconnect
+// timeout, about a minute, for the tests after it to match against. A
+// cancel placed in the order's own epoch can miss it, so the cancel is sent
+// again while the order stays; it fails, harmlessly, for an order already off
+// the book or one a cancel still waits on.
+func cancelBooked(t *testing.T, c *core.Core, id dex.Bytes) {
+	t.Helper()
+	var cancelErr error
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(time.Second) {
+		o, err := c.Order(id)
+		if err == nil && o.Status > order.OrderStatusBooked {
+			return
+		}
+		cancelErr = c.Cancel(id)
+		if time.Now().After(deadline) {
+			t.Errorf("order %s still booked two minutes after its cancel (cancel: %v; order: %v)", id, cancelErr, err)
+			return
+		}
+	}
 }
 
 func waitFor(t *testing.T, what string, d time.Duration, ok func() bool) {
@@ -305,7 +347,7 @@ func TestOrderSkipsExpiryOutput(t *testing.T) {
 	}
 	// Leave no order booked for a client that is gone.
 	id := o.ID
-	t.Cleanup(func() { h.core.Cancel(id) })
+	t.Cleanup(func() { cancelBooked(t, h.core, id) })
 	if !check(o)[plain] {
 		t.Errorf("1-lot order not funded from the plain coin %s", plain)
 	}
@@ -313,6 +355,8 @@ func TestOrderSkipsExpiryOutput(t *testing.T) {
 	// Two lots: only the expiry output could fund them.
 	o, err = order(2)
 	if err == nil {
+		id2 := o.ID
+		t.Cleanup(func() { cancelBooked(t, h.core, id2) })
 		check(o)
 		t.Fatalf("2-lot order placed, funded by %d coins", len(o.FundingCoins))
 	}
@@ -427,6 +471,7 @@ func TestRefusedTurnOnLeavesNoBinding(t *testing.T) {
 // checked: the server may revoke it while the restart keeps Skarb away. The restart is
 // in-process, so the hand-over is checked by a deposit address, not assumed.
 func TestLoginAtStart(t *testing.T) {
+	freshTips(t) // its manager is not newHarnessManager's
 	const newStartup = "new startup pass"
 	dir := t.TempDir()
 	open := func() *AssetsManager {
@@ -507,7 +552,7 @@ func TestLoginAtStart(t *testing.T) {
 		t.Errorf("login stages %q", got)
 	}
 	c := mgr.dex.core
-	t.Cleanup(func() { c.Cancel(o.ID) })
+	t.Cleanup(func() { cancelBooked(t, c, o.ID) })
 	// Login itself unlocks the wallets an active order needs (VAR, BTC) and
 	// the bond asset's with a target tier set (VAR); LTC, which neither
 	// needs, is the one only StartTrading unlocks.
@@ -573,7 +618,7 @@ func TestSendSkipsOrderCoins(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := o.ID
-	t.Cleanup(func() { h.core.Cancel(id) })
+	t.Cleanup(func() { cancelBooked(t, h.core, id) })
 	h.fund(t, 1, 0) // a coin of Skarb's own, enough for the send
 	mineVAR(t, 2)   // the funding coins confirmed, so Skarb would list them
 	time.Sleep(3 * time.Second)
@@ -786,7 +831,12 @@ func TestTradingAccountSends(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := o.ID
-	t.Cleanup(func() { h.core.Cancel(id) })
+	cancelled := false // the test stops core before its cleanups run
+	t.Cleanup(func() {
+		if !cancelled {
+			cancelBooked(t, h.core, id)
+		}
+	})
 	// Spent, not locked: else the lock check refuses and the publish's
 	// double spend is not what is tested.
 	for _, u := range shown {
@@ -801,6 +851,8 @@ func TestTradingAccountSends(t *testing.T) {
 
 	h.fund(t, 1, 0) // a coin of Skarb's own: the order took the others
 	h.settle(t)
+	cancelBooked(t, h.core, id)
+	cancelled = true
 	h.mgr.stopCore(false)
 	if _, err := h.send(t, 10_000_000, nil); !errors.Is(err, ErrTradingNotRunning) {
 		t.Errorf("send with core stopped: %v, want %v", err, ErrTradingNotRunning)
@@ -903,7 +955,7 @@ func TestTradingAccountSKA(t *testing.T) {
 		Host: vardexHosts[utils.Simulation], IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 10e8, Rate: 1_000_000,
 	}
 	if o, err := h.core.Trade([]byte(hStartup), big); err == nil {
-		h.core.Cancel(o.ID)
+		t.Cleanup(func() { cancelBooked(t, h.core, o.ID) })
 		t.Error("10 VAR order funded with about 3 VAR in the account")
 	} else if !strings.Contains(err.Error(), "not enough to cover") {
 		t.Errorf("10 VAR order: %v, want refused for funds", err)
@@ -915,7 +967,7 @@ func TestTradingAccountSKA(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := o.ID
-	t.Cleanup(func() { h.core.Cancel(id) })
+	t.Cleanup(func() { cancelBooked(t, h.core, id) })
 	for _, c := range o.FundingCoins {
 		txid, vout, _ := strings.Cut(c.StringID, ":")
 		hash, _ := chainhash.NewHashFromStr(txid)
@@ -1692,7 +1744,7 @@ func TestResetBrokenWalletOrder(t *testing.T) {
 	// Leave no order booked for a client that is gone.
 	t.Cleanup(func() {
 		for _, id := range ids {
-			h.core.Cancel(id)
+			cancelBooked(t, h.core, id)
 		}
 	})
 	if st := h.core.WalletState(btc.BipID); st == nil || st.Running {
