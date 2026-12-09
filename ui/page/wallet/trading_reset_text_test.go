@@ -3,6 +3,7 @@ package wallet
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -141,10 +142,10 @@ func TestBlockerLines(t *testing.T) {
 	if fmt.Sprint(serverOff) != fmt.Sprint(server[:2]) {
 		t.Errorf("server not reached, trading off:\n got %q\nwant %q", serverOff, server[:2])
 	}
-	if got := tradingRefusalLines(&libwallet.TradingResetBlockedError{ServerUnreached: true, Bonds: []libwallet.TradingBond{{Symbol: "VAR", RefundAfter: locked}}}, false, false, false); fmt.Sprint(got) != fmt.Sprint(server[:2]) {
+	if got := tradingRefusalLines(&libwallet.TradingResetBlockedError{ServerUnreached: true, Bonds: []libwallet.TradingBond{{Symbol: "VAR", RefundAfter: locked}}}, false, false, false, true); fmt.Sprint(got) != fmt.Sprint(server[:2]) {
 		t.Errorf("refusal, server not reached, trading off:\n got %q\nwant %q", got, server[:2])
 	}
-	if got := tradingRefusalLines(&libwallet.TradingResetBlockedError{ServerUnreached: true, Bonds: []libwallet.TradingBond{{Symbol: "VAR", RefundAfter: locked}}}, false, true, false); fmt.Sprint(got) != fmt.Sprint(server) {
+	if got := tradingRefusalLines(&libwallet.TradingResetBlockedError{ServerUnreached: true, Bonds: []libwallet.TradingBond{{Symbol: "VAR", RefundAfter: locked}}}, false, true, false, true); fmt.Sprint(got) != fmt.Sprint(server) {
 		t.Errorf("refusal, server not reached, trading on:\n got %q\nwant %q", got, server)
 	}
 	if lines := tradingResetLines(&libwallet.TradingResetBlockedError{Disabled: true, Bonds: []libwallet.TradingBond{{Symbol: "VAR", RefundAfter: locked}}}, true); len(lines) != 2 || lines[1].screen != values.String(values.StrBond) {
@@ -185,6 +186,22 @@ func TestBlockerLines(t *testing.T) {
 	if got := tradingResetLines(fmt.Errorf("x: %w", libwallet.ErrTradingTurningOn), true); fmt.Sprint(got) != fmt.Sprint(wait) {
 		t.Errorf("turning on: lines %q, want the wait line", got)
 	}
+	// With no turn-on from Settings running, the check's wait is shown as the
+	// syncing line, whatever trading's state: with trading on it is a BTC or
+	// LTC wallet's sync.
+	syncing := []tradingLine{{text: values.String(values.StrTradingResetSyncing)}}
+	for _, on := range []bool{true, false} {
+		if got := tradingRefusalLines(libwallet.ErrTradingTurningOn, false, on, false, false); fmt.Sprint(got) != fmt.Sprint(syncing) {
+			t.Errorf("no turn-on running, trading on %v: lines %q, want the syncing line", on, got)
+		}
+		if got := tradingRefusalLines(libwallet.ErrTradingTurningOn, false, on, false, true); fmt.Sprint(got) != fmt.Sprint(wait) {
+			t.Errorf("a turn-on running, trading on %v: lines %q, want the wait line", on, got)
+		}
+	}
+	notRunning := tradingResetLines(libwallet.ErrTradingNotRunning, true)
+	if got := tradingRefusalLines(libwallet.ErrTradingNotRunning, false, true, false, false); fmt.Sprint(got) != fmt.Sprint(notRunning) {
+		t.Errorf("another refusal, no turn-on running: lines %q, want its own %q", got, notRunning)
+	}
 }
 
 // TestRestoreLine checks that after the trading wallet was deleted, as it
@@ -204,15 +221,30 @@ func TestRestoreLine(t *testing.T) {
 			t.Errorf("set-up refusal, deleted %v: %q lacks the set-up line", deleted, tradingSetUpText(deleted))
 		}
 		for _, err := range refusals {
-			lines := tradingRefusalLines(err, deleted, !deleted, false)
+			lines := tradingRefusalLines(err, deleted, !deleted, false, true)
 			if got := lines[len(lines)-1].text == restore; got != deleted {
 				t.Errorf("reset refusal %v, deleted %v: restore line last %v", err, deleted, got)
+			}
+		}
+		{
+			// No turn-on from Settings running: the syncing line, then the
+			// restore line after the delete.
+			want := []string{values.String(values.StrTradingResetSyncing)}
+			if deleted {
+				want = append(want, restore)
+			}
+			var got []string
+			for _, l := range tradingRefusalLines(libwallet.ErrTradingTurningOn, deleted, !deleted, false, false) {
+				got = append(got, l.text)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("no turn-on running, deleted %v: lines %q, want %q", deleted, got, want)
 			}
 		}
 
 		// With trading off after the delete, core holds no VAR wallet: a
 		// restart does not open it; restoring it and turning trading on does. BTC's stays.
-		lines := tradingRefusalLines(&libwallet.TradingResetBlockedError{NotOpened: []string{"VAR", "BTC"}}, deleted, !deleted, false)
+		lines := tradingRefusalLines(&libwallet.TradingResetBlockedError{NotOpened: []string{"VAR", "BTC"}}, deleted, !deleted, false, true)
 		var got []string
 		for _, l := range lines {
 			got = append(got, l.text)
@@ -246,14 +278,14 @@ func TestUnopenedTradingWallet(t *testing.T) {
 	}
 	unopened := values.String(values.StrTradingWalletNotOpened)
 	restart := values.String(values.StrTradingResetNotRunning)
-	if got := text(tradingRefusalLines(libwallet.ErrTradingNotRunning, false, true, true)); got != unopened {
+	if got := text(tradingRefusalLines(libwallet.ErrTradingNotRunning, false, true, true, true)); got != unopened {
 		t.Errorf("not running, trading wallet not opened: %q, want %q", got, unopened)
 	}
-	if got := text(tradingRefusalLines(libwallet.ErrTradingNotRunning, false, true, false)); got != restart {
+	if got := text(tradingRefusalLines(libwallet.ErrTradingNotRunning, false, true, false, true)); got != restart {
 		t.Errorf("not running, trading wallet opened: %q, want %q", got, restart)
 	}
 	// Other refusals are not touched by the unopened wallet.
-	if got := text(tradingRefusalLines(libwallet.ErrTradingTurningOn, false, true, true)); got != values.String(values.StrTradingResetWait) {
+	if got := text(tradingRefusalLines(libwallet.ErrTradingTurningOn, false, true, true, true)); got != values.String(values.StrTradingResetWait) {
 		t.Errorf("turning on, trading wallet not opened: %q", got)
 	}
 }

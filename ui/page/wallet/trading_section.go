@@ -431,11 +431,17 @@ func tradingSetUpText(deleted bool) string {
 // tradingRefusalLines is a listed refusal, with the restore line last after a
 // deleted trading wallet. With trading not running because its wallet did not
 // open, a restart opens nothing: the line names the wallet's way out instead.
-func tradingRefusalLines(err error, deleted, on, unopened bool) []tradingLine {
+// turningOn is whether a turn-on from Settings runs: without one, the check's
+// wait is, with trading on, for a BTC or LTC wallet to sync; with it off, a
+// sync is listed, so the wait is only another step holding the turn-on lock.
+func tradingRefusalLines(err error, deleted, on, unopened, turningOn bool) []tradingLine {
 	if unopenedRefusal(err, unopened) {
 		return []tradingLine{{text: values.String(values.StrTradingWalletNotOpened)}}
 	}
 	lines := tradingResetLines(err, on)
+	if !turningOn && errors.Is(err, libwallet.ErrTradingTurningOn) {
+		lines = []tradingLine{{text: values.String(values.StrTradingResetSyncing)}}
+	}
 	if !deleted {
 		return lines
 	}
@@ -487,7 +493,7 @@ func (pg *SettingsPage) showTradingRefusal(title string, err error) {
 	tradingID := pg.AssetsManager.TradingWalletID()
 	bad := pg.AssetsManager.DCRBadWallets()
 	unopened := removableUnopened(bad, tradingID)
-	lines := tradingRefusalLines(err, pg.tradingWalletDeleted(), tradingID >= 0, unopened)
+	lines := tradingRefusalLines(err, pg.tradingWalletDeleted(), tradingID >= 0, unopened, turningOnID(pg.AssetsManager) >= 0)
 	// A blocked one starts with its heading; another refusal is a line.
 	var blocked *libwallet.TradingResetBlockedError
 	heading := errors.As(err, &blocked)
