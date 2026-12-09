@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,6 +128,9 @@ func TestTurnOnServerOutOfReach(t *testing.T) {
 		t.Helper()
 		if err := mgr.TurnOnTrading(a.GetWalletID(), spend, startup, nil); err == nil {
 			t.Fatalf("%s: turn-on passed with the server out of reach", what)
+		} else if strings.Contains(err.Error(), "no config from the server") {
+			// A read that fails keeps its own error.
+			t.Errorf("%s: turn-on with the server out of reach: %v, want the read's own error", what, err)
 		}
 		if mgr.TradingWalletID() != -1 || mgr.dex.core != nil {
 			t.Errorf("%s: trading on or core running after the refusal", what)

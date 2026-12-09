@@ -379,6 +379,109 @@ func TestTurnOnResumes(t *testing.T) {
 	}
 }
 
+// TestTurnOnRegisteredAfterBadWallet: with a VARDEX account registered, the
+// trading wallet fails to load and is deleted, which turns trading off and
+// keeps core's data. After a restart, core's start connects the account, and
+// a turn-on with another wallet is refused as trading set up, while a wallet
+// restored from the deleted one's seed turns trading on again: not with the
+// server out of reach, as core then holds no config, and once it is back.
+func TestTurnOnRegisteredAfterBadWallet(t *testing.T) {
+	h := newTradingHarness(t)
+	h.postBond(t)
+	host := vardexHosts[utils.Simulation]
+	x, err := h.core.Exchange(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acctID := x.AcctID
+	id := h.w.GetWalletID()
+	seed, err := h.w.DecryptSeed(hSpend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.mgr.markWalletBad(h.w)
+	if err := h.mgr.DeleteBadWallet(id); err != nil {
+		t.Fatal(err)
+	}
+	if h.mgr.TradingWalletID() != -1 {
+		t.Fatal("the bad trading wallet's delete left trading on")
+	}
+	shutdown(h.mgr)
+	dir := filepath.Dir(h.mgr.params.RootDir) // RootDir is under the network's folder
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdown(mgr) })
+	if err := mgr.OpenWallets(hStartup); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.StartTrading(hStartup, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	b := newSyncedWallet(t, mgr, "b")
+	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup, nil); !errors.Is(err, ErrTradingSetUp) {
+		t.Fatalf("turn-on with another wallet, core holding a registered account: %v, want %v", err, ErrTradingSetUp)
+	}
+
+	r, err := mgr.RestoreDCRWallet("restored", seed, hSpend, sharedW.WordSeed33, sharedW.PassphraseTypePass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw := r.(*dcr.Asset)
+	rw.SaveUserConfigValue(sharedW.SpvPersistentPeerAddressesConfigKey, "127.0.0.1:19660;127.0.0.1:19670")
+	if err := rw.SpvSync(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the restored wallet's sync", time.Minute, rw.IsSynced)
+
+	// With the server out of reach, core's start still connects the account,
+	// with no config: the turn-on fails as for a server out of reach.
+	serverUp := true
+	t.Cleanup(func() {
+		if !serverUp {
+			dexServer(t, true)
+		}
+	})
+	dexServer(t, false)
+	serverUp = false
+	// Refused as set up before the config is read: not a server out of reach.
+	berr := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup, nil)
+	err = mgr.TurnOnTrading(rw.GetWalletID(), hSpend, hStartup, nil)
+	dexServer(t, true)
+	serverUp = true
+	if !errors.Is(berr, ErrTradingSetUp) {
+		t.Errorf("turn-on with another wallet, the server out of reach: %v, want %v", berr, ErrTradingSetUp)
+	}
+	if err == nil || !strings.Contains(err.Error(), "reading the VARDEX server's config") {
+		t.Fatalf("turn-on with the server out of reach: %v, want the config read refused", err)
+	}
+	if mgr.TradingWalletID() != -1 {
+		t.Fatal("turn-on with the server out of reach turned trading on")
+	}
+
+	// With a deadline: core logged out would block in the VAR wallet's
+	// password update rather than fail.
+	done := make(chan error, 1)
+	go func() { done <- mgr.TurnOnTrading(rw.GetWalletID(), hSpend, hStartup, nil) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("turn-on with the wallet restored from the deleted one's seed: %v", err)
+		}
+	case <-time.After(3 * time.Minute):
+		t.Fatal("turn-on with the wallet restored from the deleted one's seed still running after 3 minutes")
+	}
+	if got := mgr.TradingWalletID(); got != rw.GetWalletID() {
+		t.Errorf("after the restored wallet's turn-on: trading wallet %d, want %d", got, rw.GetWalletID())
+	}
+	// Core's data, with the account and its bond, kept through the refusals.
+	if x, err := mgr.dex.core.Exchange(host); err != nil || x.AcctID != acctID {
+		t.Errorf("after the restored wallet's turn-on: account %v (%v), want %s", x, err, acctID)
+	}
+}
+
 // TestRefusedTurnOnLeavesNoBinding checks the case where core holds the first
 // wallet's VAR wallet but trading is not marked on (the mark was lost): a
 // turn-on with another wallet is refused, and the first wallet's turn-on then

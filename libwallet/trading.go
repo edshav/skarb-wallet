@@ -184,15 +184,12 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 			}
 		}
 	}()
-	// Needs no credentials, so a server out of reach leaves core as it was.
-	xc, err := c.GetDEXConfig(host, nil)
-	if err != nil {
-		return fmt.Errorf("reading the VARDEX server's config: %w", err)
-	}
 	appPW := []byte(startupPass)
-	if c.IsInitialized() {
-		// A turn-on cut short resumes only with the wallet core's seed came
-		// from: the DEX app seed is that wallet's alone.
+	// A turn-on cut short, or core's data kept from a trading wallet since
+	// deleted, resumes only with the wallet core's seed came from: the DEX
+	// app seed is that wallet's alone.
+	initialized := c.IsInitialized()
+	if initialized {
 		coreSeed, err := c.ExportSeed(appPW)
 		if err != nil {
 			return fmt.Errorf("reading the DEX client's seed: %w", err)
@@ -200,16 +197,29 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 		if coreSeed != seed {
 			return ErrTradingSetUp
 		}
-		if err := loginReporting(c, appPW, progress); err != nil {
-			return fmt.Errorf("logging in to the DEX client: %w", err)
-		}
-	} else {
+	}
+	// Needs no credentials, so a server out of reach leaves core as it was.
+	// Core's start connected a registered account, and refuses a second
+	// connection to its server: its config is read through the account's.
+	xc, err := c.Exchange(host)
+	if err != nil {
+		xc, err = c.GetDEXConfig(host, nil)
+	}
+	if err == nil && len(xc.Assets) == 0 {
+		// The account's connection holds no config when its server was out
+		// of reach at core's start.
+		err = errors.New("no config from the server")
+	}
+	if err != nil {
+		return fmt.Errorf("reading the VARDEX server's config: %w", err)
+	}
+	if !initialized {
 		if _, err := c.InitializeClient(appPW, &seed); err != nil {
 			return fmt.Errorf("initializing the DEX client: %w", err)
 		}
-		if err := loginReporting(c, appPW, progress); err != nil {
-			return fmt.Errorf("logging in to the DEX client: %w", err)
-		}
+	}
+	if err := loginReporting(c, appPW, progress); err != nil {
+		return fmt.Errorf("logging in to the DEX client: %w", err)
 	}
 
 	if c.WalletState(mon.BipID) == nil {
