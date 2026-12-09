@@ -207,9 +207,13 @@ func (pg *SettingsPage) tradingProgress(gtx C) D {
 	for _, r := range turnOnRows(stage, syncs) {
 		rows = append(rows, layout.Rigid(func(gtx C) D {
 			return layout.Inset{Top: values.MarginPadding12}.Layout(gtx, func(gtx C) D {
-				return layout.Flex{Spacing: layout.SpaceBetween}.Layout(gtx,
-					layout.Rigid(pg.Theme.Body1(r.label).Layout),
-					layout.Rigid(pg.Theme.Body1(r.status).Layout),
+				// The label flexed: the section card passes no minimum
+				// width, and two rigid children would sit against each other.
+				return layout.Flex{}.Layout(gtx,
+					layout.Flexed(1, pg.Theme.Body1(r.label).Layout),
+					layout.Rigid(func(gtx C) D {
+						return layout.Inset{Left: values.MarginPadding12}.Layout(gtx, pg.Theme.Body1(r.status).Layout)
+					}),
 				)
 			})
 		}))
