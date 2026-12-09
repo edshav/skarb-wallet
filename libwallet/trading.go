@@ -75,6 +75,24 @@ func (mgr *AssetsManager) TradingWalletDeleted() (bool, error) {
 // wallets, created at turn-on for each one the VARDEX server lists.
 var nativeWallets = []uint32{btc.BipID, ltc.BipID}
 
+// maxCancelWait caps a turn-on's wait for a core's cancel.
+const maxCancelWait = 2 * time.Minute
+
+// cancelWait waits d, at most maxCancelWait, for a cancel core's login sent:
+// only a running core answers the server's request for its preimage.
+func cancelWait(d time.Duration, progress func(TradingProgress)) {
+	if d <= 0 {
+		return
+	}
+	if d > maxCancelWait {
+		log.Warnf("Core may owe a cancel's preimage for %v more; waiting %v before stopping it", d, maxCancelWait)
+	}
+	if progress != nil {
+		progress(TradingProgress{Stage: TradingStageCancel})
+	}
+	sleep(min(d, maxCancelWait))
+}
+
 // dexState is the DEX client of the manager's network: none until trading is
 // turned on, or at start with trading on.
 type dexState struct {
@@ -82,6 +100,10 @@ type dexState struct {
 	// resetLogout: when a reset check with trading off last logged the core it
 	// kept out. Held under turnOn.
 	resetLogout time.Time
+	// resetCancelEnd: until when that core may still owe the server a blind
+	// cancel's preimage, when its check listed an order; zero otherwise.
+	// Held under turnOn.
+	resetCancelEnd time.Time
 
 	mu     sync.Mutex
 	core   *core.Core
@@ -160,7 +182,24 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 	}
 
 	// A core running with trading off is a reset's, kept for its wait, and
-	// holds no VAR wallet: stopped, so the start below opens this one's.
+	// holds no VAR wallet: stopped, so the start below opens this one's. Not
+	// while it may still owe a blind cancel's preimage: the window comes from
+	// the server's epochs, so it is capped (the sample and harness markets run
+	// 6-15 s epochs).
+	mgr.dex.mu.Lock()
+	kept := mgr.dex.core != nil
+	mgr.dex.mu.Unlock()
+	if kept {
+		cancelWait(time.Until(mgr.dex.resetCancelEnd), progress)
+		// A network switch shuts this manager down and keeps the process:
+		// the hand-over below would replace the new network's.
+		mgr.dex.mu.Lock()
+		closed := mgr.dex.closed
+		mgr.dex.mu.Unlock()
+		if closed {
+			return errors.New("shut down during the wait for a kept core's cancel")
+		}
+	}
 	mgr.stopCore(false)
 	// Before core starts: its start opens the VAR wallet it already holds.
 	dcrw := w.Internal().DCR
@@ -172,11 +211,17 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 	// Core binds a VAR wallet it holds to the wallet handed over when it
 	// started, so one left running by a turn-on that did not turn trading on
 	// could bind another wallet's account at the next turn-on.
+	var loggedIn time.Time
 	defer func() {
 		if err != nil && mgr.TradingWalletID() == -1 {
 			// Uninitialized, core holds no seed, account or bond: its data
 			// goes, so a later start or startup password change finds none.
 			fresh := !c.IsInitialized()
+			// Its login may have cancelled an order the server books and
+			// core did not load, or could not fund.
+			if !loggedIn.IsZero() {
+				cancelWait(time.Until(loggedIn.Add(2*longestEpoch(c.Exchanges()))), progress)
+			}
 			mgr.stopCore(false)
 			// Core locks its wallets as it stops; this covers a lock that
 			// failed there. An account already locked returns an error, ignored.
@@ -215,6 +260,7 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 			return fmt.Errorf("logging in to the DEX client: %w", err)
 		}
 	}
+	loggedIn = time.Now()
 
 	if c.WalletState(mon.BipID) == nil {
 		err = c.CreateWallet(appPW, []byte(spendingPass), &core.WalletForm{

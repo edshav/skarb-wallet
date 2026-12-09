@@ -1829,6 +1829,11 @@ func TestTradingOffReset(t *testing.T) {
 	if kept == nil {
 		t.Fatal("core stopped by a check that listed an order, want it kept: only a running core completes its login's blind cancel")
 	}
+	// A turn-on waits that long before it stops the kept core.
+	if e := longestEpoch(kept.Exchanges()); e == 0 || !mgr.dex.resetCancelEnd.Equal(mgr.dex.resetLogout.Add(2*e)) {
+		t.Errorf("check that listed an order: cancel window until %v, logout %v, longest epoch %v; want two epochs from the logout",
+			mgr.dex.resetCancelEnd, mgr.dex.resetLogout, e)
+	}
 	if _, err := mgr.CheckTradingReset(hStartup + "x"); err == nil {
 		t.Fatal("check with a wrong startup passphrase passed")
 	}

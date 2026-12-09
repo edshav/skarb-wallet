@@ -65,6 +65,7 @@ func (mgr *AssetsManager) resetTrading(startupPass string, del bool) (dust []Tra
 	mgr.dex.mu.Unlock()
 	kept := c != nil
 	loggedIn := false // core, in this call
+	listed := false   // an order, by core's database
 	if on && c == nil {
 		return nil, ErrTradingNotRunning
 	}
@@ -111,6 +112,10 @@ func (mgr *AssetsManager) resetTrading(startupPass string, del bool) (dust []Tra
 				// Logged in until now: a reconnect sends a blind cancel too.
 				if loggedIn {
 					mgr.dex.resetLogout = time.Now()
+					mgr.dex.resetCancelEnd = time.Time{}
+					if listed {
+						mgr.dex.resetCancelEnd = mgr.dex.resetLogout.Add(2 * longestEpoch(c.Exchanges()))
+					}
 				}
 			}
 			if !keep {
@@ -138,7 +143,7 @@ func (mgr *AssetsManager) resetTrading(startupPass string, del bool) (dust []Tra
 			// order after the server unbooks it too, so each check past that
 			// restarts core until trading is turned on. Not for a wrong
 			// passphrase either: the kept core's wallets go on syncing.
-			listed := blocked.Booked || len(blocked.NotOpened) > 0
+			listed = blocked.Booked || len(blocked.NotOpened) > 0
 			if kept && listed && time.Since(mgr.dex.resetLogout) >= 2*longestEpoch(c.Exchanges()) &&
 				mgr.VerifyStartupPassphrase(startupPass) == nil {
 				mgr.stopCore(false)
@@ -329,6 +334,9 @@ func notOpened(st *core.WalletState) bool { return st == nil || !st.Running }
 // walletSynced is whether core's native wallet has synced; a test sets it
 // to hold the wait line, which the simnet harness syncs past at once.
 var walletSynced = func(st *core.WalletState) bool { return st.Synced }
+
+// sleep is time.Sleep; a test sets it to see a turn-on's wait.
+var sleep = time.Sleep
 
 // addNotOpened names a coin whose wallet did not open, once.
 func (e *TradingResetBlockedError) addNotOpened(assetID uint32) {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -1327,8 +1328,13 @@ func TestResetKeepsCoreOnWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	mon.SetHostWallet(otherw, hostSyncer{otherw}, otherAcct) // withDEX cleared it
+	mgr.dex.resetCancelEnd = time.Now().Add(time.Hour)       // an earlier check's
 	if _, err := mgr.CheckTradingReset(startup); !waiting(err) {
 		t.Fatalf("check with core's BTC wallet not synced: %v, want the sync wait listed", err)
+	}
+	if mgr.dex.resetLogout.IsZero() || !mgr.dex.resetCancelEnd.IsZero() {
+		t.Errorf("check logged in with no order listed: logout %v, cancel window until %v; want a logout and no window",
+			mgr.dex.resetLogout, mgr.dex.resetCancelEnd)
 	}
 	kept := mgr.dex.core
 	if kept == nil {
@@ -1457,5 +1463,82 @@ func TestLongestEpoch(t *testing.T) {
 		if d := longestEpoch(xcs); d != time.Minute {
 			t.Fatalf("got %v, want the longest epoch, 1m0s", d)
 		}
+	}
+}
+
+// TestTurnOnWaitsForKeptCancel: a turn-on stopping a reset check's kept core
+// first waits out the window in which that core may owe a blind cancel's
+// preimage, and only while a core is kept.
+func TestTurnOnWaitsForKeptCancel(t *testing.T) {
+	const spend, startup = "spending pass", "startup pass"
+	host := vardexHosts[utils.Simulation]
+	vardexHosts[utils.Simulation] = "127.0.0.1:1" // nothing listens there
+	t.Cleanup(func() { vardexHosts[utils.Simulation] = host })
+	var slept []time.Duration
+	var mgr *AssetsManager
+	shutDown := false // in the wait, as a network switch does
+	sleep = func(d time.Duration) {
+		slept = append(slept, d)
+		mgr.dex.mu.Lock()
+		defer mgr.dex.mu.Unlock()
+		if mgr.dex.core == nil {
+			t.Error("turn-on waiting with the kept core stopped, want it running through the wait")
+		}
+		mgr.dex.closed = shutDown
+	}
+	t.Cleanup(func() { sleep = time.Sleep })
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	if err := mgr.SetStartupPassphrase(startup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnOn := func(what string, keep bool, end time.Time) {
+		t.Helper()
+		slept = nil
+		if keep {
+			if _, err := mgr.startDEX(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mgr.dex.resetCancelEnd = end
+		var stages []string // no login here: progress gets only the wait's stage
+		if err := mgr.TurnOnTrading(a.GetWalletID(), spend, startup, func(p TradingProgress) { stages = append(stages, p.Stage) }); err == nil {
+			t.Fatalf("%s: turn-on passed with the server out of reach", what)
+		}
+		if waits := len(slept) == 1 && slept[0] > 0; waits != slices.Equal(stages, []string{TradingStageCancel}) {
+			t.Errorf("%s: progress %v while waiting %v, want the cancel stage exactly when it waits", what, stages, slept)
+		}
+	}
+	turnOn("a core kept inside the window", true, time.Now().Add(time.Minute))
+	if len(slept) != 1 || slept[0] < 30*time.Second || slept[0] > time.Minute {
+		t.Errorf("a core kept inside the window: waited %v, want the minute left", slept)
+	}
+	turnOn("a window past the cap", true, time.Now().Add(time.Hour))
+	if len(slept) != 1 || slept[0] != 2*time.Minute {
+		t.Errorf("a window past the cap: waited %v, want the two-minute cap", slept)
+	}
+	turnOn("a core kept past the window", true, time.Now().Add(-time.Minute))
+	if len(slept) > 1 || len(slept) == 1 && slept[0] > 0 {
+		t.Errorf("a core kept past the window: waited %v, want no wait", slept)
+	}
+	turnOn("no core kept", false, time.Now().Add(time.Hour))
+	if len(slept) != 0 {
+		t.Errorf("no core kept: waited %v, want no wait", slept)
+	}
+	if _, err := mgr.startDEX(); err != nil {
+		t.Fatal(err)
+	}
+	mgr.dex.resetCancelEnd = time.Now().Add(time.Minute)
+	shutDown = true
+	if err := mgr.TurnOnTrading(a.GetWalletID(), spend, startup, nil); err == nil || !strings.Contains(err.Error(), "during the wait") {
+		t.Errorf("turn-on shut down in its wait: %v, want it stopped before handing the wallet over", err)
 	}
 }
