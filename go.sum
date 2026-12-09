@@ -862,8 +862,8 @@ github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd/go.mod h1:6dJ
 github.com/modern-go/reflect2 v0.0.0-20180701023420-4b7aa43c6742/go.mod h1:bx2lNnkwVCuqBIxFjflWJWanXIb3RllmbCylyMrvgv0=
 github.com/modern-go/reflect2 v1.0.1/go.mod h1:bx2lNnkwVCuqBIxFjflWJWanXIb3RllmbCylyMrvgv0=
 github.com/mohae/deepcopy v0.0.0-20170929034955-c48cc78d4826/go.mod h1:TaXosZuwdSHYgviHp1DAtfrULt5eUgsSMsZf+YrPgl8=
-github.com/monetarium/monetarium-dex v1.0.7-0.20261203143543-bac17e507e7e h1:gSGgGr9xX0D1l1yH17RJ0N+coYXHYki1MfI5f51xtLg=
-github.com/monetarium/monetarium-dex v1.0.7-0.20261203143543-bac17e507e7e/go.mod h1:ghoUeNz1JPLQfwdf7r+KA9r7yzedQRKCFKdK7VJnNIY=
+github.com/monetarium/monetarium-dex v1.0.7-0.20261209143819-593deed001fc h1:UxebHKsugmee6/3vnaV1888G8oWWmLIRzjvcaHvL92U=
+github.com/monetarium/monetarium-dex v1.0.7-0.20261209143819-593deed001fc/go.mod h1:ghoUeNz1JPLQfwdf7r+KA9r7yzedQRKCFKdK7VJnNIY=
 github.com/monetarium/monetarium-explorer v0.0.0-20260420121235-777c59db0ae4 h1:eOPbeUkQ/qxf3KFEpxJni/0p4ha5hsLv6AcGTZWex1Y=
 github.com/monetarium/monetarium-explorer v0.0.0-20260420121235-777c59db0ae4/go.mod h1:wqAtkwysGv0NdHX9U8cmk5FNr8NBZL80MuC4pSzWesU=
 github.com/monetarium/monetarium-node/addrmgr v1.3.15 h1:YN0zo5vsgg58qOmItYQUdUuazv25K0Sa5f5WhmJ2UiI=
