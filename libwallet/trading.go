@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"decred.org/dcrdex/client/asset/btc"
 	"decred.org/dcrdex/client/asset/ltc"
@@ -288,10 +290,48 @@ func (mgr *AssetsManager) startTrading(startupPass string, stage func(string)) (
 	}
 	if xerr != nil {
 		log.Errorf("Reading the VARDEX server's config to finish the DEX's wallets: %v", xerr)
-	} else if werr := createNativeWallets(c, appPW, x.Assets); werr != nil {
+	} else if len(x.Assets) == 0 {
+		// A registered account's connection made with the server out of
+		// reach holds no config, and no other read is tried: a later start
+		// finishes them.
+		log.Warnf("No VARDEX server config in core's account connection to finish the DEX's wallets")
+	} else if werr := finishNativeWallets(c, appPW, mgr.dexDir(), x.Assets); werr != nil {
 		log.Errorf("Finishing the DEX's wallets: %v", werr)
 	}
 	return nil
+}
+
+// finishNativeWallets is createNativeWallets for a start. A coin with no
+// wallet stored in core, but with its folder there, is a creation cut short:
+// core stores the wallet only after btcwallet writes its files, which the
+// create then refuses. The folder moves aside, inside core's data so a reset
+// deletes it, and the wallet is created again from the DEX app seed. A stored
+// wallet is held by core even with its files broken, and is left alone. Core
+// holds no VAR wallet when it could not read its wallets back (it reads them
+// in key order, VAR's after BTC's and LTC's): nothing moves then.
+func finishNativeWallets(c *core.Core, appPW []byte, dexDir string, listed map[uint32]*dex.Asset) error {
+	listed = maps.Clone(listed)
+	for _, assetID := range nativeWallets {
+		if listed[assetID] == nil || c.WalletState(assetID) != nil || c.WalletState(mon.BipID) == nil {
+			continue
+		}
+		dir := filepath.Join(dexDir, "assetdb", dex.BipIDSymbol(assetID))
+		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			// The other coin's wallet is still created.
+			log.Errorf("Reading the DEX's %s wallet folder: %v", dex.BipIDSymbol(assetID), err)
+			delete(listed, assetID)
+			continue
+		}
+		aside := fmt.Sprintf("%s-cut-%d", dir, time.Now().UnixNano())
+		log.Infof("Moving aside %s, left by a creation of the DEX's %s wallet cut short", dir, dex.BipIDSymbol(assetID))
+		if err := os.Rename(dir, aside); err != nil {
+			log.Errorf("Moving aside the DEX's %s wallet folder: %v", dex.BipIDSymbol(assetID), err)
+			delete(listed, assetID)
+		}
+	}
+	return createNativeWallets(c, appPW, listed)
 }
 
 // openDEXWallets unlocks core's wallets after a login. Login unlocks only the
