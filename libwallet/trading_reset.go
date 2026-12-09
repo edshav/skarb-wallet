@@ -63,6 +63,8 @@ func (mgr *AssetsManager) resetTrading(startupPass string, del bool) (dust []Tra
 	mgr.dex.mu.Lock()
 	c := mgr.dex.core
 	mgr.dex.mu.Unlock()
+	kept := c != nil
+	loggedIn := false // core, in this call
 	if on && c == nil {
 		return nil, ErrTradingNotRunning
 	}
@@ -94,13 +96,21 @@ func (mgr *AssetsManager) resetTrading(startupPass string, del bool) (dust []Tra
 			// Kept on a refusal for an order too: core's login sent a blind
 			// cancel for each order the server books that core did not load
 			// (with trading off, every VAR order), and only a running core
-			// answers the server's preimage request for it.
-			var blocked *TradingResetBlockedError
-			keep := errors.As(err, &blocked) || err == nil && !del
+			// answers the server's preimage request for it. Kept on any other
+			// error too, a wrong startup passphrase among them: a cancel an
+			// earlier check sent may still wait for its preimage. Not once the
+			// delete has stopped it, or a start in its place failed.
+			mgr.dex.mu.Lock()
+			keep := c != nil && mgr.dex.core == c
+			mgr.dex.mu.Unlock()
 			if keep {
 				if lerr := c.Logout(); lerr != nil {
 					log.Errorf("Logging the DEX client out: %v", lerr)
 					keep = false
+				}
+				// Logged in until now: a reconnect sends a blind cancel too.
+				if loggedIn {
+					mgr.dex.resetLogout = time.Now()
 				}
 			}
 			if !keep {
@@ -120,10 +130,28 @@ func (mgr *AssetsManager) resetTrading(startupPass string, del bool) (dust []Tra
 			if err := storedSwaps(c, blocked); err != nil {
 				return nil, err
 			}
+			// A kept core's login does not send the server a blind cancel
+			// again, so one that failed would never be retried: a new core's
+			// login sends it. Not inside two epochs of the last logout, while
+			// that core may still owe its cancel's preimage: checks closer
+			// together than that keep the kept core. Core's database lists the
+			// order after the server unbooks it too, so each check past that
+			// restarts core until trading is turned on. Not for a wrong
+			// passphrase either: the kept core's wallets go on syncing.
+			listed := blocked.Booked || len(blocked.NotOpened) > 0
+			if kept && listed && time.Since(mgr.dex.resetLogout) >= 2*longestEpoch(c.Exchanges()) &&
+				mgr.VerifyStartupPassphrase(startupPass) == nil {
+				mgr.stopCore(false)
+				mon.SetHostWallet(nil, nil, 0)
+				if c, err = mgr.startDEX(); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if err := c.Login(appPW); err != nil {
 			return nil, fmt.Errorf("logging in to the DEX client: %w", err)
 		}
+		loggedIn = true
 		if dust, err = tradingBlockers(c, appPW, true, mgr.dexDir(), blocked, !on); err != nil || !del {
 			return dust, err
 		}
@@ -276,6 +304,16 @@ func storedSwaps(c *core.Core, blocked *TradingResetBlockedError) error {
 		}
 	}
 	return nil
+}
+
+// longestEpoch is the longest epoch of the markets core holds a config for.
+func longestEpoch(xcs map[string]*core.Exchange) (d time.Duration) {
+	for _, xc := range xcs {
+		for _, m := range xc.Markets {
+			d = max(d, time.Duration(m.EpochLen)*time.Millisecond)
+		}
+	}
+	return d
 }
 
 func coinSymbol(assetID uint32) string { return strings.ToUpper(dex.BipIDSymbol(assetID)) }

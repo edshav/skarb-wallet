@@ -670,8 +670,8 @@ func TestResetTrading(t *testing.T) {
 	if err := mgr.ResetTrading("wrong"); err == nil {
 		t.Error("reset with a wrong startup passphrase passed")
 	}
-	if mgr.dex.core != nil {
-		t.Error("a failed reset left the core it started running")
+	if mgr.dex.core == nil {
+		t.Error("a reset with a wrong startup passphrase stopped core, want it kept: a cancel an earlier check sent may wait for its preimage")
 	}
 	data("reset with a wrong startup passphrase", true)
 	mgr.dex.turnOn.Lock()
@@ -1256,7 +1256,7 @@ func TestResetKeepsCoreForBonds(t *testing.T) {
 // check refused for core's BTC wallet syncing lists the wait and keeps core
 // running, logged out, for the next try, with no VAR wallet: the hand-over
 // another wallet's refused turn-on left is not used. A check that passes
-// keeps it for the reset; a check refused at login stops it. The wait is
+// keeps it for the reset, and so does a check refused at login. The wait is
 // forced through walletSynced: the simnet harness, when up, syncs at once.
 func TestResetKeepsCoreOnWait(t *testing.T) {
 	const spend, startup = "spending pass", "startup pass"
@@ -1346,8 +1346,8 @@ func TestResetKeepsCoreOnWait(t *testing.T) {
 	if _, err := mgr.CheckTradingReset("wrong startup pass"); err == nil || waiting(err) {
 		t.Fatalf("check with a wrong startup passphrase: %v, want a login error", err)
 	}
-	if mgr.dex.core != nil {
-		t.Fatal("core still running after a check refused at login")
+	if mgr.dex.core != kept {
+		t.Fatal("a check refused at login stopped the kept core, want it kept")
 	}
 	// Waiting again, then synced: the check passes and keeps the core for
 	// the reset, which then deletes the data.
@@ -1438,5 +1438,24 @@ func TestBrokenNativeWallet(t *testing.T) {
 	}
 	if _, err := os.Stat(mgr.dexDir()); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the reset left core's data: %v", err)
+	}
+}
+
+// TestLongestEpoch: a reset check's restart waits out two of the longest
+// epoch of every market on every server, whichever map order core gives.
+func TestLongestEpoch(t *testing.T) {
+	if d := longestEpoch(nil); d != 0 {
+		t.Fatalf("no config: got %v, want 0", d)
+	}
+	xcs := map[string]*core.Exchange{
+		"a": {Markets: map[string]*core.Market{"m1": {EpochLen: 15_000}, "m2": {EpochLen: 60_000}, "m3": {EpochLen: 10_000}}},
+		"b": {Markets: map[string]*core.Market{"m4": {EpochLen: 20_000}, "m5": {EpochLen: 5_000}}},
+		"c": {Markets: map[string]*core.Market{"m6": {EpochLen: 30_000}}},
+	}
+	// Maps iterate in random order: a pick other than the max fails within a few rounds.
+	for range 50 {
+		if d := longestEpoch(xcs); d != time.Minute {
+			t.Fatalf("got %v, want the longest epoch, 1m0s", d)
+		}
 	}
 }

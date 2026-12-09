@@ -1715,17 +1715,13 @@ func TestTurnOnStopsResetCore(t *testing.T) {
 	}
 }
 
-// TestTradingOffReset: a bond posted and an order on VAR/BTC booked, then the
+// tradingOffWithOrder: a bond posted and an order on VAR/BTC booked, then the
 // trading wallet deleted after it failed to load, core's data kept, and Skarb
-// restarted: trading off. A reset check, core's BTC wallet held as not synced,
-// lists the bond, the order (its VAR wallet not opened: none is handed over)
-// and the sync wait at once, and keeps core running, logged out: its login
-// sent a blind cancel for the order, which core did not load, and the server
-// takes the order off the book once that core answers the cancel's preimage
-// request, within 40 seconds (under three 15-second epochs). A stopped core
-// would leave it booked until the server's disconnect timeout. The next check
-// runs on the kept core.
-func TestTradingOffReset(t *testing.T) {
+// restarted: trading off. It returns the new Skarb, when its old core's
+// connection ended, and a reset check that wants the bond, the order (its VAR
+// wallet not opened: none is handed over) and the sync wait listed, core's
+// BTC wallet held as not synced.
+func tradingOffWithOrder(t *testing.T) (*AssetsManager, time.Time, func(what string)) {
 	h := newTradingHarness(t)
 	h.postBond(t)
 	h.fund(t, 3, 0)
@@ -1758,12 +1754,18 @@ func TestTradingOffReset(t *testing.T) {
 		return err == nil && ord.Status == order.OrderStatusBooked
 	})
 	restarted = true
+	t.Cleanup(func() {
+		// The shared book: a failed run leaves the order booked until the
+		// server's minute for the account to log in ends. Runs after the
+		// test's own cleanups, a server start among them.
+		for end := time.Now().Add(90 * time.Second); t.Failed() && time.Now().Before(end) && varBTCBooked(t) != 0; {
+			time.Sleep(5 * time.Second)
+		}
+	})
 	if err := h.mgr.tradingOffForBadWallet(h.w.GetWalletID()); err != nil {
 		t.Fatal(err)
 	}
 	shutdown(h.mgr)
-	// The server unbooks the order a minute (the harness's broadcast
-	// timeout) after the connection ends, so the check must log in sooner.
 	disconnected := time.Now()
 	dir := filepath.Dir(h.mgr.params.RootDir) // RootDir is under the network's folder
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
@@ -1778,7 +1780,7 @@ func TestTradingOffReset(t *testing.T) {
 	// The harness syncs core's BTC wallet at once: held as not synced.
 	walletSynced = func(*core.WalletState) bool { return false }
 	t.Cleanup(func() { walletSynced = func(st *core.WalletState) bool { return st.Synced } })
-	check := func(what string) {
+	return mgr, disconnected, func(what string) {
 		t.Helper()
 		_, err := mgr.CheckTradingReset(hStartup)
 		var b *TradingResetBlockedError
@@ -1786,24 +1788,117 @@ func TestTradingOffReset(t *testing.T) {
 			t.Fatalf("%s: %v, want the bond, the order's VAR not opened and the sync wait", what, err)
 		}
 	}
-	if d := time.Since(disconnected); d > 40*time.Second {
+}
+
+// varBTCBooked is the number of orders the VARDEX server books on VAR/BTC,
+// read through its admin tool.
+func varBTCBooked(t *testing.T) int {
+	t.Helper()
+	home, _ := os.UserHomeDir()
+	out, err := exec.Command(filepath.Join(home, "dextest", "dcrdex", "dexadm"), "market/var_btc/orderbook").Output()
+	if err != nil {
+		t.Fatalf("dexadm: %v", err)
+	}
+	var book struct{ Orders []json.RawMessage }
+	if err := json.Unmarshal(out, &book); err != nil {
+		t.Fatalf("dexadm's book %s: %v", out, err)
+	}
+	return len(book.Orders)
+}
+
+// TestTradingOffReset: with trading off and an order booked, a reset check
+// keeps core running, logged out: its login sent a blind cancel for the
+// order, which core did not load, and the server takes the order off the book
+// once that core answers the cancel's preimage request, within 55 seconds of
+// the old core's disconnect. A stopped core would leave it booked until the
+// server's disconnect timeout, a minute. A check with a wrong startup
+// passphrase right after the first keeps that core too, and so does a check
+// 22 seconds (one and a half epochs) after the last, inside the two epochs a
+// pending cancel's preimage request may take: a new core would leave such a
+// request unanswered.
+func TestTradingOffReset(t *testing.T) {
+	mgr, disconnected, check := tradingOffWithOrder(t)
+	// The server unbooks the order a minute (the harness's broadcast
+	// timeout) after the connection ends, so the check must log in, and the
+	// order go off the book, sooner.
+	if d := time.Since(disconnected); d > 15*time.Second {
 		t.Fatalf("the check starts %v after the disconnect: too late to tell the blind cancel from the server's timeout", d)
 	}
 	check("check")
 	kept := mgr.dex.core
 	if kept == nil {
-		time.Sleep(75 * time.Second) // the shared book: the server unbooks the order a minute after the stop
 		t.Fatal("core stopped by a check that listed an order, want it kept: only a running core completes its login's blind cancel")
 	}
-	// Under three epochs, inside the minute a stopped core would leave it.
-	waitFor(t, "the order off the VAR/BTC book: the check's blind cancel", 40*time.Second, func() bool {
-		b, err := kept.Book(vardexHosts[utils.Simulation], mon.BipID, btc.BipID)
-		return err == nil && len(b.Buys)+len(b.Sells)+len(b.Epoch) == 0
-	})
+	if _, err := mgr.CheckTradingReset(hStartup + "x"); err == nil {
+		t.Fatal("check with a wrong startup passphrase passed")
+	}
+	if mgr.dex.core != kept {
+		t.Fatal("a check with a wrong startup passphrase stopped the kept core, which may still owe a cancel's preimage")
+	}
+	time.Sleep(22*time.Second - time.Since(mgr.dex.resetLogout))
 	check("check on the kept core")
 	if mgr.dex.core != kept {
-		t.Error("the second check started another core, want the kept one")
+		t.Error("the check 1.5 epochs after the last started another core, want the kept one")
 	}
+	// Under three epochs, inside the minute a stopped core would leave it.
+	waitFor(t, "the order off the VAR/BTC book: the check's blind cancel", time.Until(disconnected.Add(55*time.Second)), func() bool {
+		return varBTCBooked(t) == 0
+	})
+}
+
+// TestTradingOffResetResendsCancel: with trading off and an order booked, a
+// reset check's blind cancel is lost (the server stops before the cancel's
+// epoch closes), so the server still books the order when it is back. A check
+// two epochs after the first restarts the kept core, whose login would not
+// send the cancel again, but not with a wrong startup passphrase, and the new
+// core's login does: the order goes off
+// the book within 30 seconds, well before the server's start-up timeout for
+// an account that does not log in.
+func TestTradingOffResetResendsCancel(t *testing.T) {
+	mgr, _, check := tradingOffWithOrder(t)
+	serverUp := false
+	t.Cleanup(func() {
+		if !serverUp {
+			dexServer(t, true)
+		}
+	})
+	// The check's login falls early in an epoch, so the server stops before
+	// the cancel's epoch closes.
+	const epoch = 15 * time.Second
+	if into := time.Duration(time.Now().UnixMilli()) * time.Millisecond % epoch; into > time.Second {
+		time.Sleep(epoch - into)
+	}
+	check("check")
+	first := time.Now()
+	dexServer(t, false)
+	kept := mgr.dex.core
+	if kept == nil {
+		t.Fatal("core stopped by a check that listed an order, want it kept")
+	}
+	// Started late, so the server's minute for the account to log in ends
+	// well after the second check's cancel lands.
+	time.Sleep(25*time.Second - time.Since(first))
+	dexServer(t, true)
+	serverUp = true
+	if n := varBTCBooked(t); n != 1 {
+		t.Fatalf("%d orders booked on VAR/BTC after the server's restart, want the one whose cancel was lost", n)
+	}
+	time.Sleep(2*epoch + time.Second - time.Since(first))
+	// A wrong startup passphrase keeps the kept core, its wallets syncing,
+	// and leaves the window as it was: core did not log in.
+	if _, err := mgr.CheckTradingReset(hStartup + "x"); err == nil {
+		t.Fatal("check with a wrong startup passphrase passed")
+	}
+	if mgr.dex.core != kept {
+		t.Fatal("a check with a wrong startup passphrase restarted the kept core, want it kept")
+	}
+	check("check two epochs after the first")
+	if mgr.dex.core == kept {
+		t.Error("the second check ran on the kept core, want a new one")
+	}
+	waitFor(t, "the order off the VAR/BTC book: the second check's blind cancel", 30*time.Second, func() bool {
+		return varBTCBooked(t) == 0
+	})
 }
 
 // TestResetBrokenWalletOrder: two orders booked on VAR/BTC, then core's BTC

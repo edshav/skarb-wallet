@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"decred.org/dcrdex/client/asset/btc"
 	"decred.org/dcrdex/client/asset/ltc"
@@ -78,6 +79,9 @@ var nativeWallets = []uint32{btc.BipID, ltc.BipID}
 // turned on, or at start with trading on.
 type dexState struct {
 	turnOn sync.Mutex // held through a turn-on
+	// resetLogout: when a reset check with trading off last logged the core it
+	// kept out. Held under turnOn.
+	resetLogout time.Time
 
 	mu     sync.Mutex
 	core   *core.Core
