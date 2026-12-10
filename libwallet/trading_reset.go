@@ -335,8 +335,16 @@ func notOpened(st *core.WalletState) bool { return st == nil || !st.Running }
 // to hold the wait line, which the simnet harness syncs past at once.
 var walletSynced = func(st *core.WalletState) bool { return st.Synced }
 
-// sleep is time.Sleep; a test sets it to see a turn-on's wait.
-var sleep = time.Sleep
+// sleep waits d, or until quit closes; a test sets it to see a turn-on's
+// wait.
+var sleep = func(d time.Duration, quit <-chan struct{}) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-quit:
+	}
+}
 
 // addNotOpened names a coin whose wallet did not open, once.
 func (e *TradingResetBlockedError) addNotOpened(assetID uint32) {

@@ -79,8 +79,9 @@ var nativeWallets = []uint32{btc.BipID, ltc.BipID}
 const maxCancelWait = 2 * time.Minute
 
 // cancelWait waits d, at most maxCancelWait, for a cancel core's login sent:
-// only a running core answers the server's request for its preimage.
-func cancelWait(d time.Duration, progress func(TradingProgress)) {
+// only a running core answers the server's request for its preimage. The
+// core stopping, as Shutdown stops it, ends the wait: quit is its done.
+func cancelWait(d time.Duration, progress func(TradingProgress), quit <-chan struct{}) {
 	if d <= 0 {
 		return
 	}
@@ -90,7 +91,7 @@ func cancelWait(d time.Duration, progress func(TradingProgress)) {
 	if progress != nil {
 		progress(TradingProgress{Stage: TradingStageCancel})
 	}
-	sleep(min(d, maxCancelWait))
+	sleep(min(d, maxCancelWait), quit)
 }
 
 // dexState is the DEX client of the manager's network: none until trading is
@@ -190,7 +191,7 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 	kept := mgr.dex.core != nil
 	mgr.dex.mu.Unlock()
 	if kept {
-		cancelWait(time.Until(mgr.dex.resetCancelEnd), progress)
+		cancelWait(time.Until(mgr.dex.resetCancelEnd), progress, mgr.coreDone())
 		// A network switch shuts this manager down and keeps the process:
 		// the hand-over below would replace the new network's.
 		mgr.dex.mu.Lock()
@@ -220,7 +221,7 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 			// Its login may have cancelled an order the server books and
 			// core did not load, or could not fund.
 			if !loggedIn.IsZero() {
-				cancelWait(time.Until(loggedIn.Add(2*longestEpoch(c.Exchanges()))), progress)
+				cancelWait(time.Until(loggedIn.Add(2*longestEpoch(c.Exchanges()))), progress, mgr.coreDone())
 			}
 			mgr.stopCore(false)
 			// Core locks its wallets as it stops; this covers a lock that
@@ -639,6 +640,16 @@ func (mgr *AssetsManager) stopCore(final bool) {
 	mgr.dex.stop()
 	<-mgr.dex.done
 	mgr.dex.core = nil
+}
+
+// coreDone is the running DEX client's done channel, closed when it stops:
+// Shutdown stops it, and so may a step without the turn-on lock, such as a
+// startup passphrase change's undo; a wait for a core gone is over either way.
+// With none running it is the last one's, already closed.
+func (mgr *AssetsManager) coreDone() <-chan struct{} {
+	mgr.dex.mu.Lock()
+	defer mgr.dex.mu.Unlock()
+	return mgr.dex.done
 }
 
 // hostSyncer is the sync handed to the DEX with the trading wallet. Skarb

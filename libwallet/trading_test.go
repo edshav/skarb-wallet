@@ -1477,7 +1477,8 @@ func TestTurnOnWaitsForKeptCancel(t *testing.T) {
 	var slept []time.Duration
 	var mgr *AssetsManager
 	shutDown := false // in the wait, as a network switch does
-	sleep = func(d time.Duration) {
+	realSleep := sleep
+	sleep = func(d time.Duration, _ <-chan struct{}) {
 		slept = append(slept, d)
 		mgr.dex.mu.Lock()
 		defer mgr.dex.mu.Unlock()
@@ -1486,7 +1487,7 @@ func TestTurnOnWaitsForKeptCancel(t *testing.T) {
 		}
 		mgr.dex.closed = shutDown
 	}
-	t.Cleanup(func() { sleep = time.Sleep })
+	t.Cleanup(func() { sleep = realSleep })
 	dir := t.TempDir()
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
 	if err != nil {
@@ -1540,5 +1541,54 @@ func TestTurnOnWaitsForKeptCancel(t *testing.T) {
 	shutDown = true
 	if err := mgr.TurnOnTrading(a.GetWalletID(), spend, startup, nil); err == nil || !strings.Contains(err.Error(), "during the wait") {
 		t.Errorf("turn-on shut down in its wait: %v, want it stopped before handing the wallet over", err)
+	}
+}
+
+// TestCancelWaitEndsAtShutdown: Shutdown during a turn-on's wait for a kept
+// core's cancel ends the wait at once, not at the window's end.
+func TestCancelWaitEndsAtShutdown(t *testing.T) {
+	const spend, startup = "spending pass", "startup pass"
+	host := vardexHosts[utils.Simulation]
+	vardexHosts[utils.Simulation] = "127.0.0.1:1" // nothing listens there
+	t.Cleanup(func() { vardexHosts[utils.Simulation] = host })
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	if err := mgr.SetStartupPassphrase(startup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.startDEX(); err != nil {
+		t.Fatal(err)
+	}
+	mgr.dex.resetCancelEnd = time.Now().Add(time.Minute)
+	waiting := make(chan struct{}, 1)
+	res := make(chan error, 1)
+	go func() {
+		res <- mgr.TurnOnTrading(a.GetWalletID(), spend, startup, func(p TradingProgress) {
+			if p.Stage == TradingStageCancel {
+				waiting <- struct{}{}
+			}
+		})
+	}()
+	select {
+	case <-waiting:
+	case <-time.After(30 * time.Second):
+		t.Fatal("turn-on never reached its wait for the kept core's cancel")
+	}
+	mgr.stopDEX() // Shutdown's first step
+	select {
+	case err := <-res:
+		if err == nil || !strings.Contains(err.Error(), "during the wait") {
+			t.Errorf("turn-on shut down in its wait: %v, want it stopped before handing the wallet over", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("turn-on still waiting 10 s after Shutdown stopped the DEX client, want the wait ended")
 	}
 }
