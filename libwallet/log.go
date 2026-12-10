@@ -44,6 +44,9 @@ func initLogRotator(logFile string) error {
 	if err != nil {
 		return errors.Errorf("failed to create file rotator: %v", err)
 	}
+	if logRotator != nil {
+		logRotator.Close() // a previous manager's, else its file stays open
+	}
 	logRotator = r
 	return nil
 }
