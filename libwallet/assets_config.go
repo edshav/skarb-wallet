@@ -113,10 +113,11 @@ func (mgr *AssetsManager) ChangeStartupPassphrase(oldPassphrase, newPassphrase s
 		return err
 	}
 
-	undo, err := mgr.guardStartupChange(oldPassphrase, newPassphrase, passphraseType)
+	undo, unlock, err := mgr.guardStartupChange(oldPassphrase, newPassphrase, passphraseType)
 	if err != nil {
 		return err
 	}
+	defer unlock()
 	var oldHash []byte
 	mgr.ReadAppConfigValue(walletStartupPassphraseField, &oldHash)
 	if err := mgr.params.DB.Set(appConfigBucketName, walletStartupPassphraseField, startupPassphraseHash); err != nil {
@@ -148,9 +149,11 @@ func (mgr *AssetsManager) RemoveStartupPassphrase(oldPassphrase string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := mgr.guardStartupChange(oldPassphrase, "", 0); err != nil {
+	_, unlock, err := mgr.guardStartupChange(oldPassphrase, "", 0)
+	if err != nil {
 		return err
 	}
+	defer unlock()
 
 	mgr.appConfigDelete(walletStartupPassphraseField)
 	mgr.SaveAppConfigValue(sharedW.IsStartupSecuritySetConfigKey, false)

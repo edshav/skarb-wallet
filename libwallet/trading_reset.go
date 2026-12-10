@@ -366,12 +366,60 @@ func (mgr *AssetsManager) TradingDataInUse() (bool, error) {
 		return true, nil
 	}
 	defer mgr.dex.turnOn.Unlock()
+	return mgr.coreInitialized()
+}
+
+// coreInitialized is whether core holds credentials; the caller holds the
+// turn-on lock.
+func (mgr *AssetsManager) coreInitialized() (bool, error) {
 	var inUse bool
 	_, err := mgr.withDEX(func(c *core.Core) error {
 		inUse = c.IsInitialized()
 		return nil
 	})
 	return inUse, err
+}
+
+// WipeNetworkData removes the network's data and logs, as Settings' wipe
+// does, unless a turn-on runs or core holds credentials: only a reset checks
+// swaps and bonds first. A refusal, or a failure of the check
+// (ErrTradingDataCheck), leaves everything as it was. Otherwise it shuts the
+// manager down, so Windows lets the open databases' files go, then removes
+// them; any error is then the removal's, or ErrShutDown when a Shutdown
+// came first and nothing was removed.
+func (mgr *AssetsManager) WipeNetworkData() error {
+	if err := mgr.stopForWipe(); err != nil {
+		return err
+	}
+	// Past the lock, the DEX client being stopped for good keeps a turn-on
+	// from starting before the shutdown, which waits for one already running.
+	// The removal runs as part of the shutdown, so a quit meanwhile, whose
+	// Shutdown waits for it, does not exit halfway through it.
+	err := ErrShutDown
+	mgr.shutdownOnce.Do(func() {
+		mgr.shutdown()
+		err = mgr.RemoveRootDir()
+	})
+	return err
+}
+
+// stopForWipe checks, under the turn-on lock, that the wipe may go on, and
+// stops the DEX client for good.
+func (mgr *AssetsManager) stopForWipe() error {
+	if !mgr.dex.turnOn.TryLock() {
+		return ErrTradingTurningOn
+	}
+	defer mgr.dex.turnOn.Unlock()
+	inUse, err := mgr.coreInitialized()
+	if err != nil {
+		// %v: the check's own file errors must not read as the removal's.
+		return fmt.Errorf("%w: %v", ErrTradingDataCheck, err)
+	}
+	if inUse {
+		return ErrTradingDataExists
+	}
+	mgr.stopDEX()
+	return nil
 }
 
 // resetForDelete resets the trading data before the trading wallet is

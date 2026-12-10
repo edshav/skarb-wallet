@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -882,15 +884,64 @@ func TestStartupPassphraseGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(mgr.Shutdown)
+	// A change or removal releases the turn-on lock once it is stored.
+	released := func(what string) {
+		t.Helper()
+		if !mgr.dex.turnOn.TryLock() {
+			t.Fatalf("%s left the turn-on lock held", what)
+		}
+		mgr.dex.turnOn.Unlock()
+	}
 	if err := mgr.SetStartupPassphrase(old, sharedW.PassphraseTypePass); err != nil {
 		t.Fatal(err)
+	}
+	released("setting a startup passphrase")
+	// A turn-on running: any change waits for none, it is refused.
+	refusedDuringTurnOn := func(what string) {
+		t.Helper()
+		mgr.dex.turnOn.Lock()
+		// A change that waits for the lock fails here, not as a hang.
+		within := func(fn func() error) error {
+			res := make(chan error, 1)
+			go func() { res <- fn() }()
+			select {
+			case err := <-res:
+				return err
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: a startup passphrase change waited for the turn-on", what)
+				return nil
+			}
+		}
+		defer mgr.dex.turnOn.Unlock()
+		if err := within(func() error { return mgr.ChangeStartupPassphrase(old, next, sharedW.PassphraseTypePass) }); !errors.Is(err, ErrTradingTurningOn) {
+			t.Errorf("%s: change during a turn-on: %v, want %v", what, err, ErrTradingTurningOn)
+		}
+		if err := within(func() error { return mgr.RemoveStartupPassphrase(old) }); !errors.Is(err, ErrTradingTurningOn) {
+			t.Errorf("%s: removal during a turn-on: %v, want %v", what, err, ErrTradingTurningOn)
+		}
+		if err := mgr.VerifyStartupPassphrase(old); err != nil {
+			t.Errorf("%s: refused changes changed the startup passphrase: %v", what, err)
+		}
+	}
+	refusedDuringTurnOn("no DEX data")
+	// A change holds the lock until its caller stored it or undid it.
+	if _, unlock, err := mgr.guardStartupChange(old, next, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	} else {
+		if mgr.dex.turnOn.TryLock() {
+			mgr.dex.turnOn.Unlock()
+			t.Error("the guard returned without the turn-on lock, want it held until unlock")
+		}
+		unlock()
 	}
 	if err := mgr.RemoveStartupPassphrase(old); err != nil {
 		t.Fatalf("removal with no DEX data: %v", err)
 	}
+	released("a removal")
 	if err := mgr.SetStartupPassphrase(old, sharedW.PassphraseTypePass); err != nil {
 		t.Fatal(err)
 	}
+	released("setting a startup passphrase again")
 
 	// Core initialized, as by a turn-on, then stopped: the guards start it.
 	c, err := mgr.startDEX()
@@ -901,6 +952,10 @@ func TestStartupPassphraseGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr.stopCore(false)
+	refusedDuringTurnOn("core initialized")
+	if _, err := mgr.withDEX(func(c *core.Core) error { return c.Login([]byte(old)) }); err != nil {
+		t.Errorf("DEX login after the refusals: %v", err)
+	}
 
 	if err := mgr.RemoveStartupPassphrase(old); !errors.Is(err, ErrStartupPassphraseInUse) {
 		t.Errorf("removal: %v, want %v", err, ErrStartupPassphraseInUse)
@@ -918,6 +973,10 @@ func TestStartupPassphraseGuards(t *testing.T) {
 	if err := mgr.VerifyStartupPassphrase(next); err != nil {
 		t.Errorf("new startup passphrase: %v", err)
 	}
+	if !mgr.dex.turnOn.TryLock() {
+		t.Fatal("a change left the turn-on lock held")
+	}
+	mgr.dex.turnOn.Unlock()
 	_, err = mgr.withDEX(func(c *core.Core) error {
 		if err := c.Login([]byte(old)); err == nil {
 			t.Error("DEX client still takes the old password")
@@ -944,6 +1003,271 @@ func TestStartupPassphraseGuards(t *testing.T) {
 	}
 	if _, err := mgr.withDEX(func(c *core.Core) error { return c.Login([]byte(third)) }); err != nil {
 		t.Errorf("DEX login after the repair: %v", err)
+	}
+}
+
+// The wipe tests make one manager each: a newer manager's log file would
+// leave an older one's open, which Windows then cannot clean up.
+
+func newWipeMgr(t *testing.T) *AssetsManager {
+	t.Helper()
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	return mgr
+}
+
+// wipeWithin bounds a wipe, so one that waits for good fails the test rather
+// than hanging it.
+func wipeWithin(t *testing.T, what string, mgr *AssetsManager) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- mgr.WipeNetworkData() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Errorf("%s: the wipe still blocked 10 s later, want it to return", what)
+		return errors.New("blocked")
+	}
+}
+
+// wipeErrIs is whether err is want and none of the wipe's other errors,
+// which the settings page tells apart.
+func wipeErrIs(err, want error) bool {
+	for _, other := range []error{ErrTradingTurningOn, ErrTradingDataExists, ErrTradingDataCheck, ErrShutDown} {
+		if other != want && errors.Is(err, other) {
+			return false
+		}
+	}
+	return errors.Is(err, want)
+}
+
+func wipeLeft(t *testing.T, what, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("%s: %s gone: %v", what, path, err)
+	}
+}
+
+// TestWipeNetworkData: the wipe of the network's data is refused while a
+// turn-on runs and while core holds credentials, and leaves the data then.
+func TestWipeNetworkData(t *testing.T) {
+	const startup = "startup pass"
+	mgr := newWipeMgr(t)
+	mgr.dex.turnOn.Lock()
+	if err := wipeWithin(t, "wipe during a turn-on", mgr); !wipeErrIs(err, ErrTradingTurningOn) {
+		t.Errorf("wipe during a turn-on: %v, want %v", err, ErrTradingTurningOn)
+	}
+	mgr.dex.turnOn.Unlock()
+	wipeLeft(t, "wipe during a turn-on", mgr.RootDir())
+
+	c, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.InitializeClient([]byte(startup), nil); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	if err := wipeWithin(t, "wipe with core initialized", mgr); !wipeErrIs(err, ErrTradingDataExists) {
+		t.Errorf("wipe with core initialized: %v, want %v", err, ErrTradingDataExists)
+	}
+	wipeLeft(t, "wipe with core initialized", mgr.dexDir())
+	if !mgr.dex.turnOn.TryLock() {
+		t.Fatal("a refused wipe left the turn-on lock held")
+	}
+	mgr.dex.turnOn.Unlock()
+}
+
+// TestWipeCheckFails: a check that fails, on a database core cannot open,
+// keeps the data and does not read as a failed removal, after which Settings
+// exits.
+func TestWipeCheckFails(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("neither Windows nor root takes the mode that makes the database unreadable")
+	}
+	mgr := newWipeMgr(t)
+	if err := os.MkdirAll(mgr.dexDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mgr.dexDir(), "dexc.db"), nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	var pathErr *fs.PathError
+	if err := wipeWithin(t, "wipe whose check fails", mgr); !wipeErrIs(err, ErrTradingDataCheck) || errors.As(err, &pathErr) {
+		t.Errorf("wipe whose check fails: %v, want %v and no removal's error in it", err, ErrTradingDataCheck)
+	}
+	wipeLeft(t, "wipe whose check fails", mgr.dexDir())
+}
+
+// TestWipeAfterShutdown: a wipe that meets a Shutdown already done removes
+// nothing.
+func TestWipeAfterShutdown(t *testing.T) {
+	mgr := newWipeMgr(t)
+	mgr.Shutdown()
+	if err := wipeWithin(t, "wipe after Shutdown", mgr); !wipeErrIs(err, ErrShutDown) {
+		t.Errorf("wipe after Shutdown: %v, want %v", err, ErrShutDown)
+	}
+	wipeLeft(t, "wipe after Shutdown", mgr.RootDir())
+}
+
+// TestWipeErrorsDistinct: the settings page tells the wipe's errors apart:
+// a refusal shows the reset line, a failed check its error, a Shutdown that
+// came first nothing, and a removal's error exits the app.
+func TestWipeErrorsDistinct(t *testing.T) {
+	errs := []error{ErrTradingTurningOn, ErrTradingDataExists, ErrTradingDataCheck, ErrShutDown}
+	for i, a := range errs {
+		for j, b := range errs {
+			if i != j && errors.Is(a, b) {
+				t.Errorf("wipe error %q reads as %q, want them distinct", a, b)
+			}
+		}
+	}
+}
+
+// TestWipeRemovalFails: a removal that fails comes back as the removal's
+// error, none of the check's, so Settings logs it and exits.
+func TestWipeRemovalFails(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("neither Windows nor root keeps a file in a read-only folder")
+	}
+	mgr := newWipeMgr(t)
+	locked := filepath.Join(mgr.RootDir(), "locked")
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "f"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700) }) // before the TempDir's removal
+	err := wipeWithin(t, "wipe whose removal fails", mgr)
+	for _, other := range []error{ErrTradingTurningOn, ErrTradingDataExists, ErrTradingDataCheck, ErrShutDown} {
+		if errors.Is(err, other) {
+			err = nil
+		}
+	}
+	if err == nil {
+		t.Error("wipe whose removal fails: no removal error, want one")
+	}
+	wipeLeft(t, "wipe whose removal fails", filepath.Join(locked, "f"))
+}
+
+// TestWipeRemoves: the wipe shuts the manager and its wallet down before the
+// removal, which Windows refuses on open files; only Windows tells the order.
+func TestWipeRemoves(t *testing.T) {
+	mgr := newWipeMgr(t)
+	if _, err := mgr.CreateNewDCRWallet("w", "spending pass", sharedW.PassphraseTypePass, sharedW.WordSeed33); err != nil {
+		t.Fatal(err)
+	}
+	if err := wipeWithin(t, "wipe with no DEX data", mgr); err != nil {
+		t.Errorf("wipe with no DEX data: %v", err)
+	}
+	if _, err := os.Stat(mgr.RootDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("wipe with no DEX data left the network's folder: %v", err)
+	}
+	if err := mgr.params.DB.Set("wipe", "check", 1); err == nil {
+		t.Error("wipe with no DEX data left the database open, want the manager shut down")
+	}
+	// A quit during the wipe calls Shutdown again.
+	again := make(chan struct{})
+	go func() { mgr.Shutdown(); close(again) }()
+	select {
+	case <-again:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a second Shutdown after the wipe still blocked 10 s later, want it to return")
+	}
+	if !mgr.dex.turnOn.TryLock() {
+		t.Fatal("a wipe left the turn-on lock held")
+	}
+	mgr.dex.turnOn.Unlock()
+}
+
+// TestShutdownWaitsForTurnOn: Shutdown stops core, then waits for a running
+// turn-on to end before it closes the wallets and the database; a turn-on
+// after it is refused before it writes.
+func TestShutdownWaitsForTurnOn(t *testing.T) {
+	const spend, startup = "spending pass", "startup pass"
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SetStartupPassphrase(startup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := a.(*dcr.Asset)
+
+	mgr.dex.turnOn.Lock()
+	done := make(chan struct{})
+	go func() {
+		mgr.Shutdown()
+		close(done)
+	}()
+	closed := func() bool {
+		mgr.dex.mu.Lock()
+		defer mgr.dex.mu.Unlock()
+		return mgr.dex.closed
+	}
+	for deadline := time.Now().Add(5 * time.Second); !closed(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			mgr.dex.turnOn.Unlock()
+			t.Fatal("Shutdown did not stop the DEX client first")
+		}
+	}
+	select {
+	case <-done:
+		t.Fatal("Shutdown returned during a turn-on")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := mgr.params.DB.Set(appConfigBucketName, "shutdown-test", true); err != nil {
+		t.Errorf("database closed during a turn-on: %v", err)
+	}
+	if err := mgr.TurnOnTrading(w.GetWalletID(), spend, startup); !errors.Is(err, ErrTradingTurningOn) {
+		t.Errorf("second turn-on: %v, want %v", err, ErrTradingTurningOn)
+	}
+	mgr.dex.turnOn.Unlock()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Shutdown still waiting after the turn-on ended")
+	}
+}
+
+// TestTurnOnAfterShutdown: a turn-on that starts once Shutdown has stopped
+// the DEX client is refused before it marks a trading account.
+func TestTurnOnAfterShutdown(t *testing.T) {
+	const spend, startup = "spending pass", "startup pass"
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	if err := mgr.SetStartupPassphrase(startup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := a.(*dcr.Asset)
+	mgr.stopDEX() // Shutdown's first step
+	if err := mgr.TurnOnTrading(w.GetWalletID(), spend, startup); err == nil {
+		t.Error("turn-on after Shutdown stopped the DEX client passed")
+	}
+	if acct := w.ReadInt32ConfigValueForKey(tradingAccountKey, -1); acct != -1 {
+		t.Errorf("turn-on after Shutdown marked account %d as trading's", acct)
 	}
 }
 

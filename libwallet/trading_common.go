@@ -12,9 +12,15 @@ import (
 
 // Turn-on refusals, for the UI to name.
 var (
-	ErrTradingNotAvailable       = errors.New("trading_not_available")
-	ErrTradingSetUp              = errors.New("trading_already_set_up")
-	ErrTradingTurningOn          = errors.New("trading_turning_on")
+	ErrTradingNotAvailable = errors.New("trading_not_available")
+	ErrTradingSetUp        = errors.New("trading_already_set_up")
+	ErrTradingTurningOn    = errors.New("trading_turning_on")
+	// ErrTradingDataExists: the wipe is refused while core holds credentials.
+	ErrTradingDataExists = errors.New("trading_data_exists")
+	// ErrTradingDataCheck: the wipe's check failed, before any removal.
+	ErrTradingDataCheck = errors.New("checking the trading data")
+	// ErrShutDown: the wipe met a Shutdown that came first; nothing removed.
+	ErrShutDown                  = errors.New("shut down")
 	ErrWatchOnly                 = errors.New("trading_watch_only_wallet")
 	ErrStartupPassphraseRequired = errors.New("trading_needs_startup_passphrase")
 	ErrStartupPIN                = errors.New(utils.ErrTradingStartupPIN)

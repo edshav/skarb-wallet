@@ -94,6 +94,14 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 		return ErrTradingTurningOn
 	}
 	defer mgr.dex.turnOn.Unlock()
+	// Shutdown stops core, then waits for this lock: a turn-on after it
+	// would write to wallets and a database about to close.
+	mgr.dex.mu.Lock()
+	closed := mgr.dex.closed
+	mgr.dex.mu.Unlock()
+	if closed {
+		return errors.New("shutting down")
+	}
 	host := vardexHosts[mgr.NetType()]
 	if host == "" {
 		return ErrTradingNotAvailable
@@ -547,6 +555,13 @@ func (mgr *AssetsManager) startDEX() (*core.Core, error) {
 // after it.
 func (mgr *AssetsManager) stopDEX() { mgr.stopCore(true) }
 
+// waitTurnOn waits for a turn-on, or another holder of the turn-on lock, to
+// end. With core stopped first, a turn-on's core calls fail at once.
+func (mgr *AssetsManager) waitTurnOn() {
+	mgr.dex.turnOn.Lock()
+	mgr.dex.turnOn.Unlock() //nolint:staticcheck // waits for a holder
+}
+
 // stopCore stops the DEX client, if one runs, and waits for it. With final
 // set, no client starts after it.
 func (mgr *AssetsManager) stopCore(final bool) {
@@ -592,11 +607,21 @@ func (mgr *AssetsManager) withDEX(fn func(c *core.Core) error) (ran bool, err er
 
 // guardStartupChange applies a startup passphrase change to the DEX client,
 // whose app password it is, once core holds credentials: trading on, or a
-// turn-on cut short. It refuses a removal and a PIN there. undo reverts the
-// DEX client's password, for a change Skarb then fails to store.
-func (mgr *AssetsManager) guardStartupChange(oldPass, newPass string, newType int32) (undo func(), err error) {
-	mgr.dex.turnOn.Lock()
-	defer mgr.dex.turnOn.Unlock()
+// turn-on cut short. It refuses a removal and a PIN there, and any change
+// while a turn-on or another trading step holds the turn-on lock: a turn-on
+// started mid-change would log core in with the passphrase Skarb is
+// replacing. undo reverts the DEX client's password, for a change Skarb then
+// fails to store. Without an error the lock stays held: the caller calls
+// unlock once it has stored the change or undone it.
+func (mgr *AssetsManager) guardStartupChange(oldPass, newPass string, newType int32) (undo, unlock func(), err error) {
+	if !mgr.dex.turnOn.TryLock() {
+		return nil, nil, ErrTradingTurningOn
+	}
+	defer func() {
+		if err != nil {
+			mgr.dex.turnOn.Unlock()
+		}
+	}()
 	_, err = mgr.withDEX(func(c *core.Core) error {
 		if !c.IsInitialized() {
 			return nil
@@ -624,10 +649,13 @@ func (mgr *AssetsManager) guardStartupChange(oldPass, newPass string, newType in
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, nil, err
+	}
 	if undo == nil {
 		undo = func() {}
 	}
-	return undo, err
+	return undo, mgr.dex.turnOn.Unlock, nil
 }
 
 // coreLoginStages maps the stages core's Login reports to Skarb's.

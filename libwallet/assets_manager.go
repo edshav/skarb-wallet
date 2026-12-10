@@ -71,6 +71,8 @@ type AssetsManager struct {
 	// client: Shutdown waits for it, so a quit does not leave them apart.
 	passChange sync.Mutex
 
+	shutdownOnce sync.Once
+
 	NeedMigrate bool
 }
 
@@ -226,16 +228,23 @@ func (mgr *AssetsManager) listenForShutdown() {
 	}()
 }
 
-// Shutdown shuts down the assets manager and all its wallets.
-func (mgr *AssetsManager) Shutdown() {
+// Shutdown shuts down the assets manager and all its wallets. A second call,
+// such as a quit during Settings' wipe, waits for the first to finish.
+func (mgr *AssetsManager) Shutdown() { mgr.shutdownOnce.Do(mgr.shutdown) }
+
+func (mgr *AssetsManager) shutdown() {
 	log.Info("Shutting down libwallet")
 
 	mgr.passChange.Lock()
 	mgr.passChange.Unlock() //nolint:staticcheck // waits for a change in progress
 	mgr.shuttingDown <- true
 
-	// The DEX client uses the trading wallet, so it stops first.
+	// The DEX client uses the trading wallet, so it stops first; then a
+	// turn-on running, its core calls failing, ends before the wallets and
+	// the database close. Stopping core first also ends a turn-on's wait for
+	// a core's cancel, which would hold the turn-on lock up to two minutes.
 	mgr.stopDEX()
+	mgr.waitTurnOn()
 
 	for _, wallet := range mgr.AllWallets() {
 		wallet.Shutdown()
