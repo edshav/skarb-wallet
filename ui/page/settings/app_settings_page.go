@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"errors"
 	"image/color"
 	"io"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"gioui.org/widget"
 
 	"github.com/monetarium/skarb-wallet/app"
+	"github.com/monetarium/skarb-wallet/libwallet"
 	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
 	libutils "github.com/monetarium/skarb-wallet/libwallet/utils"
 	"github.com/monetarium/skarb-wallet/logger"
@@ -520,8 +522,12 @@ func (pg *AppSettingsPage) wipeRefused() bool {
 	if err != nil {
 		text = err.Error()
 	}
-	pg.ParentWindow().ShowModal(modal.NewErrorModal(pg.Load, text, modal.DefaultClickFunc()))
+	pg.showWipeRefused(text)
 	return true
+}
+
+func (pg *AppSettingsPage) showWipeRefused(text string) {
+	pg.ParentWindow().ShowModal(modal.NewErrorModal(pg.Load, text, modal.DefaultClickFunc()))
 }
 
 func (pg *AppSettingsPage) confirmWipeNetworkState() {
@@ -545,22 +551,31 @@ func (pg *AppSettingsPage) confirmWipeNetworkState() {
 // performWipeNetworkState shuts AssetsManager down, deletes the active
 // network's datadir + logs, then exits the process. The user is expected to
 // relaunch Skarb manually — the gioui app loop is not built to bootstrap a
-// fresh AssetsManager mid-process.
+// fresh AssetsManager mid-process. A refusal, or a failed check before any
+// deletion, keeps the app running.
 func (pg *AppSettingsPage) performWipeNetworkState() {
-	if pg.wipeRefused() {
-		return
-	}
 	rootDir := pg.AssetsManager.RootDir()
 	logDir := pg.AssetsManager.ParamLogDir()
 	netType := pg.AssetsManager.NetType()
-	log.Warnf("Wiping %s network state at %s (and logs at %s) on user request", netType, rootDir, logDir)
-	if err := pg.AssetsManager.RemoveRootDir(); err != nil {
+	err := pg.AssetsManager.WipeNetworkData()
+	switch {
+	case errors.Is(err, libwallet.ErrTradingTurningOn), errors.Is(err, libwallet.ErrTradingDataExists):
+		pg.showWipeRefused(values.String(values.StrTradingWipeRefused))
+		return
+	case errors.Is(err, libwallet.ErrTradingDataCheck):
+		pg.showWipeRefused(err.Error())
+		return
+	case errors.Is(err, libwallet.ErrShutDown):
+		return // a quit came first; it exits the app
+	}
+	log.Warnf("Wiped %s network state at %s (and logs at %s) on user request", netType, rootDir, logDir)
+	if err != nil {
+		// On Windows the app's own log files, still open, stay behind.
 		log.Errorf("RemoveRootDir failed: %v", err)
 		// Even on failure we still exit — partial deletion is recoverable on
 		// next launch, but staying running with a half-wiped datadir would
 		// produce confusing UI.
 	}
-	pg.AssetsManager.Shutdown()
 	os.Exit(0)
 }
 
