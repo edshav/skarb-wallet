@@ -58,6 +58,10 @@ type Wallet struct {
 	networkCancel func()
 
 	shuttingDown chan bool
+	// shutdownOnce: a wallet moved to the bad wallets is shut down then, and
+	// again by the manager's Shutdown from a list taken before the move; a
+	// second send on shuttingDown would block for good.
+	shutdownOnce sync.Once
 	isCancelDone chan struct{} // waits until all cancelFuncs functions run.
 	cancelFuncs  []context.CancelFunc
 
@@ -148,6 +152,10 @@ func (wallet *Wallet) prepare() (err error) {
 }
 
 func (wallet *Wallet) Shutdown() {
+	wallet.shutdownOnce.Do(wallet.shutdown)
+}
+
+func (wallet *Wallet) shutdown() {
 	// Trigger shuttingDown signal to cancel all contexts created with
 	// `wallet.shutdownContextWithCancel()`.
 	wallet.shuttingDown <- true

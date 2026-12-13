@@ -329,6 +329,9 @@ func (mgr *AssetsManager) markWalletBad(wallet sharedW.Asset) {
 	if !ok {
 		return
 	}
+	// Prepared, so its files are open, and the manager's Shutdown no longer
+	// reaches it: Windows would refuse its delete.
+	wallet.Shutdown()
 
 	mgr.walletsMu.Lock()
 	defer mgr.walletsMu.Unlock()
@@ -479,11 +482,20 @@ func (mgr *AssetsManager) DeleteBadWallet(walletID int) error {
 	if err := mgr.tradingOffForBadWallet(walletID); err != nil {
 		return err
 	}
+	// A wallet that failed to load before Prepare has no root dir: its data
+	// dir would resolve against the working directory.
+	dir := wallet.DataDir()
+	if wallet.RootDir() == "" {
+		dir = filepath.Join(mgr.params.RootDir, dir)
+	}
+	// The files go first: a failure keeps the record, so the delete can be
+	// tried again.
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("removing the wallet's files: %w", err)
+	}
 	if err := mgr.params.DB.DeleteStruct(wallet); err != nil {
 		return utils.TranslateError(err)
 	}
-
-	os.RemoveAll(wallet.DataDir())
 
 	if wallet.GetAssetType() == utils.DCRWalletAsset {
 		delete(mgr.Assets.DCR.BadWallets, walletID)
