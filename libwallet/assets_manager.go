@@ -11,6 +11,7 @@ import (
 
 	"github.com/asdine/storm"
 	"github.com/asdine/storm/q"
+	"github.com/jrick/logrotate/rotator"
 	"github.com/monetarium/monetarium-wallet/errors"
 	"github.com/monetarium/skarb-wallet/appos"
 	"github.com/monetarium/skarb-wallet/libwallet/utils"
@@ -44,7 +45,9 @@ type Assets struct {
 // AssetsManager manages the lifecycle of Monetarium wallets.
 type AssetsManager struct {
 	params *sharedW.InitParams
-	Assets *Assets
+	// logRotator is the log file this manager opened; Shutdown closes it.
+	logRotator *rotator.Rotator
+	Assets     *Assets
 
 	shuttingDown chan bool
 	cancelFuncs  []context.CancelFunc
@@ -141,6 +144,7 @@ func NewAssetsManager(rootDir, logDir string, netType utils.NetworkType) (*Asset
 	if err := initLogRotator(filepath.Join(rootDir, logFileName)); err != nil {
 		return nil, errors.Errorf("failed to init logRotator: %v", err.Error())
 	}
+	mgr.logRotator = logRotator
 
 	mwDB, err := storm.Open(filepath.Join(rootDir, walletsDbName))
 	if err != nil {
@@ -253,10 +257,11 @@ func (mgr *AssetsManager) Shutdown() {
 		}
 	}
 
-	if logRotator != nil {
+	// Its own rotator: a network switch starts the next manager, and its
+	// rotator, before this one shuts down.
+	if mgr.logRotator != nil {
 		log.Info("Shutting down log rotator")
-		logRotator.Close()
-		log.Info("Shutdown log rotator successfully")
+		mgr.logRotator.Close()
 	}
 }
 

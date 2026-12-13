@@ -294,6 +294,8 @@ func (win *Window) HandleEvents() {
 		if destroyed {
 			// Gio opens a new window on the next Event call.
 			win.Window.Option(windowOptions(win.load.AssetsManager.NetType())...)
+		} else {
+			raiseForWarning(win.Window)
 		}
 		return destroyed
 	}
