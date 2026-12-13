@@ -1027,6 +1027,7 @@ const EN = `
 "swapWarnNetwork" = "Swaps on %s do not progress while Skarb is on %s."
 "swapWarnKeepNetwork" = "Keep network"
 "swapWarnSwitch" = "Switch anyway"
+"cannotKeepAwake" = "Skarb cannot keep this computer awake. Turn off sleep in your system settings until your swaps complete."
 "loginDEXForActiveOrdersOrExpiredBonds" = "You have one or more active orders and/or expired bonds waiting to be refunded, login to DEX now!"
 "walletsNeedToSync" = "Wallet(s) need to sync"
 "walletsNeedToSyncMsg" = "The following wallet(s) used by the DEX client needs to sync to settle active trade(s) or refund expired bonds: %s"
