@@ -60,6 +60,9 @@ type HomePage struct {
 	// the body, so its sidebar entry can be highlighted. -1 = none (Overview).
 	selectedWalletID int
 
+	// syncOffChecked is set once the start's sync-off warning has had its turn.
+	syncOffChecked bool
+
 	// Phone layout. A 220dp sidebar next to the body leaves ~120dp for
 	// content on a 360dp-wide phone, which renders every page as an
 	// unreadable column of single characters. On mobile the body therefore
@@ -180,28 +183,26 @@ func (hp *HomePage) OnNavigatedTo() {
 		hp.showOverview()
 	}
 	hp.maybeAutoSync()
+	hp.warnSyncOffAtStart()
 }
 
 // maybeAutoSync scans every loaded wallet and starts SPV in the background
-// for those that asked for it via AutoSyncConfigKey. Locked wallets are
-// skipped (we'd need a password modal — done on demand from the Start sync
-// button instead).
+// for those autoSyncs picks.
 func (hp *HomePage) maybeAutoSync() {
 	for _, w := range hp.AssetsManager.AllWallets() {
-		if !w.ReadBoolConfigValueForKey(sharedW.AutoSyncConfigKey, false) {
-			continue
+		if !w.IsConnectedToNetwork() && autoSyncs(w) {
+			hp.startSpv(w)
 		}
-		if w.IsConnectedToNetwork() {
-			continue
-		}
-		if w.IsLocked() && !w.IsWatchingOnlyWallet() && !w.ContainsDiscoveredAccounts() {
-			// Need an explicit unlock — skip silently rather than ambush the
-			// user with a password modal during page entry. They'll see the
-			// inactive sync indicator and can click Start sync to unlock.
-			continue
-		}
-		hp.startSpv(w)
 	}
+}
+
+// autoSyncs reports whether maybeAutoSync starts w's sync: w asked for it and
+// needs no unlock. A locked wallet with no discovered accounts is skipped
+// rather than ambushing the user with a password modal during page entry;
+// they see the inactive sync indicator and can click Start sync to unlock.
+func autoSyncs(w sharedW.Asset) bool {
+	return w.ReadBoolConfigValueForKey(sharedW.AutoSyncConfigKey, false) &&
+		!(w.IsLocked() && !w.IsWatchingOnlyWallet() && !w.ContainsDiscoveredAccounts())
 }
 
 // showOverview pushes the per-asset Overview page onto the body. Wired into
@@ -257,10 +258,17 @@ func (hp *HomePage) toggleWalletSync(wallet sharedW.Asset, unlock load.NeedUnloc
 		return
 	}
 	if wallet.IsConnectedToNetwork() {
-		wallet.EnableSyncShuttingDown()
-		go wallet.CancelSync()
-		if unlock != nil {
-			unlock(false)
+		stop := func() {
+			wallet.EnableSyncShuttingDown()
+			go wallet.CancelSync()
+			if unlock != nil {
+				unlock(false)
+			}
+		}
+		// The DEX's VAR wallet syncs through the trading wallet's sync.
+		if wallet.GetWalletID() != hp.AssetsManager.TradingWalletID() ||
+			components.ShowSwapWarning(hp.Load, hp.ParentWindow(), components.WarnSyncOff, "", stop) == nil {
+			stop()
 		}
 		return
 	}
@@ -732,4 +740,35 @@ func (hp *HomePage) refreshWalletList() {
 		out = append(out, entry)
 	}
 	hp.walletEntries = out
+}
+
+// syncOffAtStart reports whether w, the trading wallet, stays without sync
+// once maybeAutoSync has run.
+func syncOffAtStart(w sharedW.Asset) bool {
+	return w != nil && !w.IsConnectedToNetwork() && !autoSyncs(w)
+}
+
+// warnSyncOffAtStart shows the swap warning once per start when a match is
+// active and the trading wallet does not sync: its swaps cannot progress.
+func (hp *HomePage) warnSyncOffAtStart() {
+	if hp.syncOffChecked {
+		return
+	}
+	hp.syncOffChecked = true
+	w := hp.AssetsManager.WalletWithID(hp.AssetsManager.TradingWalletID())
+	if !syncOffAtStart(w) {
+		return
+	}
+	components.ShowSwapWarning(hp.Load, hp.ParentWindow(), components.WarnSyncOffAtStart, "", func() {
+		turnSyncOn(w, hp.toggleWalletSync)
+	})
+}
+
+// turnSyncOn turns w's sync on through toggle and, as the sync switch does,
+// saves the choice for later starts. A sync already running is left alone.
+func turnSyncOn(w sharedW.Asset, toggle func(sharedW.Asset, load.NeedUnlockRestore)) {
+	if w.IsConnectedToNetwork() {
+		return
+	}
+	toggle(w, func(on bool) { w.SaveUserConfigValue(sharedW.AutoSyncConfigKey, on) })
 }

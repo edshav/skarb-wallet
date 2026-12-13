@@ -12,6 +12,7 @@ import (
 	"github.com/decred/slog"
 	"github.com/jrick/logrotate/rotator"
 
+	"github.com/monetarium/skarb-wallet/device"
 	"github.com/monetarium/skarb-wallet/libwallet"
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
 	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
@@ -80,6 +81,7 @@ func init() {
 	sharedW.UseLogger(sharedWLog)
 	page.UseLogger(winLog)
 	ui.UseLogger(winLog)
+	device.UseLogger(winLog)
 	cryptomaterial.UseLogger(winLog)
 	send.UseLogger(winLog)
 	root.UseLogger(winLog)

@@ -39,14 +39,17 @@ func Initialize(dbPath string, txData interface{}) (*DB, error) {
 		return nil, err
 	}
 
-	walletDataDB, err = ensureTxDatabaseVersion(walletDataDB, dbPath, txData)
-	if err != nil {
+	// Closed on a failure: nothing else holds it, and Windows will not remove
+	// an open file.
+	if _, err := ensureTxDatabaseVersion(walletDataDB, dbPath, txData); err != nil {
+		walletDataDB.Close()
 		return nil, err
 	}
 
 	// init bucket for saving/reading transaction objects
 	err = walletDataDB.Init(txData)
 	if err != nil {
+		walletDataDB.Close()
 		return nil, fmt.Errorf("error initializing tx bucket for wallet: %s", err.Error())
 	}
 
@@ -99,6 +102,7 @@ func openOrCreateDB(dbPath string) (*storm.DB, error) {
 	if isNewDbFile {
 		err = walletDataDB.Set(TxBucketName, KeyDbVersion, TxDbVersion)
 		if err != nil {
+			walletDataDB.Close()
 			os.RemoveAll(dbPath)
 			return nil, fmt.Errorf("error initializing wallet data db: %s", err.Error())
 		}
