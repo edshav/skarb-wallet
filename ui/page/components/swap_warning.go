@@ -17,20 +17,23 @@ import (
 	"github.com/monetarium/skarb-wallet/ui/values"
 )
 
-// SwapWarning is the step that would leave the DEX's active matches waiting.
+// SwapWarning is the step that would leave the DEX's active matches waiting,
+// or, for WarnSyncOffAtStart, the state that already does.
 type SwapWarning int
 
 const (
 	WarnQuit SwapWarning = iota
 	WarnSyncOff
 	WarnNetworkSwitch
+	WarnSyncOffAtStart
 )
 
 // swapWarnButtons are each step's "keep" and "go ahead" buttons.
 var swapWarnButtons = map[SwapWarning][2]string{
-	WarnQuit:          {values.StrSwapWarnKeepRunning, values.StrSwapWarnQuit},
-	WarnSyncOff:       {values.StrSwapWarnKeepSync, values.StrSwapWarnSyncOff},
-	WarnNetworkSwitch: {values.StrSwapWarnKeepNetwork, values.StrSwapWarnSwitch},
+	WarnQuit:           {values.StrSwapWarnKeepRunning, values.StrSwapWarnQuit},
+	WarnSyncOff:        {values.StrSwapWarnKeepSync, values.StrSwapWarnSyncOff},
+	WarnNetworkSwitch:  {values.StrSwapWarnKeepNetwork, values.StrSwapWarnSwitch},
+	WarnSyncOffAtStart: {values.StrSwapWarnKeepSyncOff, values.StrSwapWarnSyncOn},
 }
 
 // ShowSwapWarning shows the warning when the DEX client has an active match,
@@ -65,13 +68,17 @@ func (swapWarningModal) KeysToHandle() []event.Filter {
 	return []event.Filter{key.Filter{Name: key.NameEscape}}
 }
 
-// swapWarningText is the warning's body: the network line for a switch, a
-// row per match with its redeem deadline, and the strike line while a match
-// waits on the user's own swap or redeem.
+// swapWarningText is the warning's body: first the network line for a switch
+// or the sync line at a start with sync off; then a row per match with its
+// redeem deadline; then the strike line while a match waits on the user's own
+// swap or redeem.
 func swapWarningText(matches []libwallet.ActiveMatch, kind SwapWarning, curNet, newNet string) string {
 	var paras []string
-	if kind == WarnNetworkSwitch {
+	switch kind {
+	case WarnNetworkSwitch:
 		paras = append(paras, values.StringF(values.StrSwapWarnNetwork, curNet, newNet))
+	case WarnSyncOffAtStart:
+		paras = append(paras, values.String(values.StrSwapWarnSyncIsOff))
 	}
 	due := false
 	for _, m := range matches {
@@ -83,7 +90,11 @@ func swapWarningText(matches []libwallet.ActiveMatch, kind SwapWarning, curNet, 
 		due = due || m.OwnStepDue
 	}
 	if due {
-		paras = append(paras, values.String(values.StrSwapWarnStrike))
+		strike := values.StrSwapWarnStrike
+		if kind == WarnSyncOffAtStart {
+			strike = values.StrSwapWarnStrikeSyncOff
+		}
+		paras = append(paras, values.String(strike))
 	}
 	return strings.Join(paras, "\n\n")
 }
