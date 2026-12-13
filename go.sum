@@ -45,8 +45,6 @@ decred.org/dcrwallet/v5 v5.0.3/go.mod h1:yH+3MRx46MzoPNgEARW5K9a3o/uIa0qtlc6az2o
 dmitri.shuralyov.com/gpu/mtl v0.0.0-20190408044501-666a987793e9/go.mod h1:H6x//7gZCb22OMCxBHrMx7a5I7Hp++hsVxbQ4BYO7hU=
 eliasnaur.com/font v0.0.0-20230308162249-dd43949cb42d h1:ARo7NCVvN2NdhLlJE9xAbKweuI9L6UgfTbYb0YwPacY=
 eliasnaur.com/font v0.0.0-20230308162249-dd43949cb42d/go.mod h1:OYVuxibdk9OSLX8vAqydtRPP87PyTFcT9uH3MlEGBQA=
-gioui.org v0.8.0 h1:QV5p5JvsmSmGiIXVYOKn6d9YDliTfjtLlVf5J+BZ9Pg=
-gioui.org v0.8.0/go.mod h1:vEMmpxMOd/iwJhXvGVIzWEbxMWhnMQ9aByOGQdlQ8rc=
 git.wow.st/gmp/jni v0.0.0-20210610011705-34026c7e22d0 h1:bGG/g4ypjrCJoSvFrP5hafr9PPB5aw8SjcOWWila7ZI=
 git.wow.st/gmp/jni v0.0.0-20210610011705-34026c7e22d0/go.mod h1:+axXBRUTIDlCeE73IKeD/os7LoEnTKdkp8/gQOFjqyo=
 github.com/AndreasBriese/bbloom v0.0.0-20190825152654-46b345b51c96 h1:cTp8I5+VIoKjsnZuH8vjyaysT/ses3EvZeaV/1UkF2M=
@@ -862,8 +860,8 @@ github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd/go.mod h1:6dJ
 github.com/modern-go/reflect2 v0.0.0-20180701023420-4b7aa43c6742/go.mod h1:bx2lNnkwVCuqBIxFjflWJWanXIb3RllmbCylyMrvgv0=
 github.com/modern-go/reflect2 v1.0.1/go.mod h1:bx2lNnkwVCuqBIxFjflWJWanXIb3RllmbCylyMrvgv0=
 github.com/mohae/deepcopy v0.0.0-20170929034955-c48cc78d4826/go.mod h1:TaXosZuwdSHYgviHp1DAtfrULt5eUgsSMsZf+YrPgl8=
-github.com/monetarium/monetarium-dex v1.0.7-0.20261203143543-bac17e507e7e h1:gSGgGr9xX0D1l1yH17RJ0N+coYXHYki1MfI5f51xtLg=
-github.com/monetarium/monetarium-dex v1.0.7-0.20261203143543-bac17e507e7e/go.mod h1:ghoUeNz1JPLQfwdf7r+KA9r7yzedQRKCFKdK7VJnNIY=
+github.com/monetarium/monetarium-dex v1.0.7-0.20261209143819-593deed001fc h1:UxebHKsugmee6/3vnaV1888G8oWWmLIRzjvcaHvL92U=
+github.com/monetarium/monetarium-dex v1.0.7-0.20261209143819-593deed001fc/go.mod h1:ghoUeNz1JPLQfwdf7r+KA9r7yzedQRKCFKdK7VJnNIY=
 github.com/monetarium/monetarium-explorer v0.0.0-20260420121235-777c59db0ae4 h1:eOPbeUkQ/qxf3KFEpxJni/0p4ha5hsLv6AcGTZWex1Y=
 github.com/monetarium/monetarium-explorer v0.0.0-20260420121235-777c59db0ae4/go.mod h1:wqAtkwysGv0NdHX9U8cmk5FNr8NBZL80MuC4pSzWesU=
 github.com/monetarium/monetarium-node/addrmgr v1.3.15 h1:YN0zo5vsgg58qOmItYQUdUuazv25K0Sa5f5WhmJ2UiI=
