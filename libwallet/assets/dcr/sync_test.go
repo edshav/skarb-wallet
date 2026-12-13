@@ -1,0 +1,166 @@
+package dcr
+
+import (
+	"context"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/asdine/storm"
+	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
+	"github.com/monetarium/monetarium-node/wire"
+
+	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
+	"github.com/monetarium/skarb-wallet/libwallet/utils"
+)
+
+// newTestAsset creates a simnet wallet with no network, on a wallets database
+// of its own, which it returns too.
+func newTestAsset(t *testing.T, pass string) (*Asset, *storm.DB) {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := storm.Open(filepath.Join(dir, "wallets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Init(&sharedW.Wallet{}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := CreateNewWallet(&sharedW.AuthInfo{
+		Name:            "w",
+		PrivatePass:     pass,
+		PrivatePassType: sharedW.PassphraseTypePass,
+		WordSeedType:    sharedW.WordSeed33,
+	}, &sharedW.InitParams{RootDir: dir, NetType: utils.Simulation, DB: db, DbDriver: "bdb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset := a.(*Asset)
+	t.Cleanup(func() { asset.Shutdown(); db.Close() })
+	return asset, db
+}
+
+// syncRunning sets SpvSync's state with the syncer running; its cancel closes
+// the channel, as syncer.Run returning does (once: the cleanup cancels again).
+func syncRunning(asset *Asset) {
+	canceled := make(chan struct{})
+	asset.syncData.mu.Lock()
+	asset.syncData.syncing = true
+	asset.syncData.syncCanceled = canceled
+	asset.syncData.cancelSync = sync.OnceFunc(func() { close(canceled) })
+	asset.syncData.mu.Unlock()
+}
+
+// pinTxListeners starts n transaction listeners, as the sync does on each
+// Synced call, and gives them a transaction paying the wallet. Each takes
+// notificationListenersMu to notify, right after it saves the tx: held here,
+// they stop there with the tx's batch in hand until release.
+func pinTxListeners(t *testing.T, asset *Asset, n int) (release func()) {
+	t.Helper()
+	for range n {
+		asset.listenForTransactions()
+	}
+	asset.notificationListenersMu.Lock()
+	var once sync.Once
+	release = func() { once.Do(asset.notificationListenersMu.Unlock) }
+	t.Cleanup(release) // before the wallet's shutdown: cleanups run last first
+
+	ctx := context.Background()
+	dcrw := asset.Internal().DCR
+	addr, err := dcrw.NewExternalAddress(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, script := addr.PaymentScript()
+	tx := wire.NewMsgTx()
+	tx.AddTxIn(wire.NewTxIn(&wire.OutPoint{Hash: chainhash.Hash{1}}, 2e8, nil))
+	tx.AddTxOut(wire.NewTxOut(1e8, script))
+	if err := dcrw.AddTransaction(ctx, tx, nil); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var row sharedW.Transaction
+		if asset.GetWalletDataDb().FindOne("Hash", tx.TxHash().String(), &row) == nil {
+			return release
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the listener did not save the tx")
+		}
+	}
+}
+
+// cancelSync runs CancelSync in the background; the channel closes when it
+// returns.
+func cancelSync(asset *Asset) <-chan struct{} {
+	returned := make(chan struct{})
+	go func() {
+		asset.CancelSync()
+		close(returned)
+	}()
+	return returned
+}
+
+// TestCancelSyncWaitsForTxListener checks that CancelSync returns only after
+// the transaction listener of the sync has: a shutdown unloads the wallet
+// right after it, under a listener still reading it. The sync is canceled,
+// or has ended on its own and left its listener running.
+func TestCancelSyncWaitsForTxListener(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		running bool
+	}{{"canceled", true}, {"ended on its own", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			asset, _ := newTestAsset(t, "pass")
+			syncRunning(asset)
+			release := pinTxListeners(t, asset, 1)
+			if !tc.running {
+				// syncer.Run returned: its channel closed, then resetSyncData.
+				asset.syncData.mu.Lock()
+				asset.syncData.cancelSync()
+				asset.syncData.cancelSync = nil
+				asset.syncData.syncCanceled = nil
+				asset.syncData.syncing = false
+				asset.syncData.mu.Unlock()
+			}
+			returned := cancelSync(asset)
+			select {
+			case <-returned:
+				t.Fatal("CancelSync returned while the sync's tx listener was still running")
+			case <-time.After(time.Second):
+			}
+			release()
+			select {
+			case <-returned:
+			case <-time.After(5 * time.Second): // under the 10-second give-up in waitTxListeners
+				t.Fatal("CancelSync did not return after the listener did")
+			}
+		})
+	}
+}
+
+// TestCancelSyncGivesUp checks the wait's bound with two listeners, as a
+// sync that lost sync and regained it leaves, both busy past it: CancelSync
+// waits, then gives up on both at once, and a second cancel does not wait for
+// them again.
+func TestCancelSyncGivesUp(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	syncRunning(asset)
+	pinTxListeners(t, asset, 2)
+	returned := cancelSync(asset)
+	select {
+	case <-returned:
+		t.Fatal("CancelSync returned while the sync's tx listeners were still running")
+	case <-time.After(time.Second):
+	}
+	select {
+	case <-returned:
+	case <-time.After(12 * time.Second): // the 10-second give-up, and a margin
+		t.Fatal("CancelSync still waiting on busy listeners past the give-up")
+	}
+	select {
+	case <-cancelSync(asset):
+	case <-time.After(time.Second):
+		t.Fatal("a second CancelSync waited again for the listeners the first gave up on")
+	}
+}

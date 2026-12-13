@@ -58,6 +58,10 @@ type Wallet struct {
 	networkCancel func()
 
 	shuttingDown chan bool
+	// shutdownOnce: a wallet moved to the bad wallets is shut down then, and
+	// again by the manager's Shutdown from a list taken before the move; a
+	// second send on shuttingDown would block for good.
+	shutdownOnce sync.Once
 	isCancelDone chan struct{} // waits until all cancelFuncs functions run.
 	cancelFuncs  []context.CancelFunc
 
@@ -148,6 +152,10 @@ func (wallet *Wallet) prepare() (err error) {
 }
 
 func (wallet *Wallet) Shutdown() {
+	wallet.shutdownOnce.Do(wallet.shutdown)
+}
+
+func (wallet *Wallet) shutdown() {
 	// Trigger shuttingDown signal to cancel all contexts created with
 	// `wallet.shutdownContextWithCancel()`.
 	wallet.shuttingDown <- true
@@ -738,18 +746,27 @@ func (wallet *Wallet) ChangePrivatePassphraseForWallet(oldPrivatePassphrase, new
 		return utils.TranslateError(err)
 	}
 
+	// Under the lock, so a seed check, which saves the wallet, never stores
+	// one passphrase's seed with the other's type.
+	setSeed := func(mnemonic []byte, passType int32) {
+		wallet.mu.Lock()
+		wallet.EncryptedMnemonic, wallet.PrivatePassphraseType = mnemonic, passType
+		wallet.mu.Unlock()
+	}
 	oldMnemonic, oldType := wallet.EncryptedMnemonic, wallet.PrivatePassphraseType
-	wallet.EncryptedMnemonic = encryptedMnemonic
-	wallet.PrivatePassphraseType = privatePassphraseType
+	setSeed(encryptedMnemonic, privatePassphraseType)
 	err = wallet.db.Save(wallet)
 	if err != nil {
 		log.Errorf("error saving wallet-[%d] to database after passphrase change: %v", wallet.ID, err)
 		// The seed and type stay as stored, under the old passphrase, so a
 		// later save does not write a seed the wallet's passphrase cannot open.
-		wallet.EncryptedMnemonic, wallet.PrivatePassphraseType = oldMnemonic, oldType
+		setSeed(oldMnemonic, oldType)
 
 		err2 := wallet.changePrivatePassphrase(newPassphrase, oldPassphrase)
 		if err2 != nil {
+			// The wallet stays on the new passphrase, so the seed and type
+			// go with it, for the same reason.
+			setSeed(encryptedMnemonic, privatePassphraseType)
 			log.Errorf("error undoing wallet passphrase change: %v", err2)
 			log.Errorf("error wallet passphrase was changed but passphrase type and newly encrypted seed could not be saved: %v", err)
 			return errors.New(utils.ErrSavingWallet)
