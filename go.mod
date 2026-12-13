@@ -237,6 +237,9 @@ replace github.com/lib/pq => github.com/lib/pq v1.10.4
 
 // https://github.com/ukane-philemon/dcrdex/tree/btc-node
 
+// Skarb's patch: macOS asks the app before it terminates (Cmd+Q).
+replace gioui.org => ./_vendored/gioui
+
 replace gioui.org/cpu => ./_vendored/gioui-cpu
 
 replace gioui.org/shader => ./_vendored/gioui-shader

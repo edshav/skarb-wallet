@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -24,9 +25,9 @@ import (
 	"github.com/monetarium/skarb-wallet/ui/assets"
 	"github.com/monetarium/skarb-wallet/ui/cryptomaterial"
 	"github.com/monetarium/skarb-wallet/ui/load"
-	"github.com/monetarium/skarb-wallet/ui/modal"
 	"github.com/monetarium/skarb-wallet/ui/notification"
 	"github.com/monetarium/skarb-wallet/ui/page"
+	"github.com/monetarium/skarb-wallet/ui/page/components"
 	"github.com/monetarium/skarb-wallet/ui/values"
 )
 
@@ -120,27 +121,9 @@ func throttledInvalidate(invalidate func()) func() {
 // app.NewWindow() which does not support being called more
 // than once.
 func CreateWindow(appInfo *load.AppInfo) (*Window, error) {
-	// Always use the full "Skarb Wallet" branding in the window title; only
-	// non-mainnet builds get a "(testnet)"-style suffix to make the network
-	// obvious. Previously mainnet showed just "Skarb" while testnet showed
-	// "Skarb Wallet (testnet)" — that asymmetry confused users.
-	appTitle := giouiApp.Title(values.String(values.StrAppWallet))
-	// appSize overwrites gioui's default app size of 'Size(800, 600)'.
-	// We deliberately use DefaultWindowWidth/Height (1200×800), not
-	// AppWidth/AppHeight (800×650): the latter is a content-padding
-	// threshold, the former is the initial window size. Ukrainian
-	// localisation needs more horizontal room — six wallet tabs plus a
-	// sidebar didn't fit at 800px wide.
-	appSize := giouiApp.Size(values.DefaultWindowWidth, values.DefaultWindowHeight)
-	// appMinSize is the minimum size the app.
-	appMinSize := giouiApp.MinSize(values.MobileAppWidth, values.MobileAppHeight)
-	if net := appInfo.AssetsManager.NetType(); net != libutils.Mainnet {
-		appTitle = giouiApp.Title(values.StringF(values.StrAppTitle, net.Display()))
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	giouiWindow := new(giouiApp.Window)
-	giouiWindow.Option(appSize, appMinSize, appTitle)
+	giouiWindow.Option(windowOptions(appInfo.AssetsManager.NetType())...)
 	win := &Window{
 		ctx:        ctx,
 		ctxCancel:  cancel,
@@ -164,6 +147,29 @@ func CreateWindow(appInfo *load.AppInfo) (*Window, error) {
 	appInfo.AssetsManager.UpdateDEXCtx(win.ctx)
 
 	return win, nil
+}
+
+// windowOptions are the window's size, minimum size and title on a network.
+// Gio drops them when the window closes, so a window opened again needs them.
+func windowOptions(net libutils.NetworkType) []giouiApp.Option {
+	// Always use the full "Skarb Wallet" branding in the window title; only
+	// non-mainnet builds get a "(testnet)"-style suffix to make the network
+	// obvious. Previously mainnet showed just "Skarb" while testnet showed
+	// "Skarb Wallet (testnet)" — that asymmetry confused users.
+	appTitle := giouiApp.Title(values.String(values.StrAppWallet))
+	if net != libutils.Mainnet {
+		appTitle = giouiApp.Title(values.StringF(values.StrAppTitle, net.Display()))
+	}
+	// appSize overwrites gioui's default app size of 'Size(800, 600)'.
+	// We deliberately use DefaultWindowWidth/Height (1200×800), not
+	// AppWidth/AppHeight (800×650): the latter is a content-padding
+	// threshold, the former is the initial window size. Ukrainian
+	// localisation needs more horizontal room — six wallet tabs plus a
+	// sidebar didn't fit at 800px wide.
+	appSize := giouiApp.Size(values.DefaultWindowWidth, values.DefaultWindowHeight)
+	// appMinSize is the minimum size the app.
+	appMinSize := giouiApp.MinSize(values.MobileAppWidth, values.MobileAppHeight)
+	return []giouiApp.Option{appSize, appMinSize, appTitle}
 }
 
 func (win *Window) NewLoad(appInfo *load.AppInfo, window *giouiApp.Window) (*load.Load, error) {
@@ -242,63 +248,87 @@ func (win *Window) HandleEvents() {
 		signal.Notify(done, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
 	}
 
-	var isShuttingDown bool
+	var shuttingDown atomic.Bool
 
-	displayShutdownPage := func(windowAlreadyDestroyed bool) {
-		if isShuttingDown {
+	doShutdown := func() {
+		// The warning's confirmation runs this on its own goroutine.
+		if !shuttingDown.CompareAndSwap(false, true) {
 			return
 		}
 
-		doShutdown := func() {
-			isShuttingDown = true
+		log.Info("...Initiating the app shutdown protocols...")
 
-			log.Info("...Initiating the app shutdown protocols...")
+		// clear all stack and display the shutdown page as backend processes are
+		// terminating.
+		win.navigator.ClearStackAndDisplay(page.NewStartPage(win.ctx, win.load, true))
+		win.ctxCancel()
 
-			// clear all stack and display the shutdown page as backend processes are
-			// terminating.
-			win.navigator.ClearStackAndDisplay(page.NewStartPage(win.ctx, win.load, true))
-			win.ctxCancel()
-
-			// Trigger the backend processes shutdown.
-			win.Quit <- struct{}{}
-		}
-
-		if !win.load.AssetsManager.DEXCInitialized() || windowAlreadyDestroyed {
-			doShutdown()
-			return
-		}
-
-		if !win.load.AssetsManager.DexClient().Active() {
-			doShutdown()
-			return
-		}
-
-		// User has active orders, show an error modal and only allow shutdown
-		// if user allows it.
-		m := modal.NewErrorModal(win.load, values.String(values.StrDexError), modal.DefaultClickFunc())
-		m.SetPositiveButtonText(values.String(values.StrYes)).SetPositiveButtonCallback(func(_ bool, _ *modal.InfoModal) bool {
-			doShutdown()
-			return true
-		}).
-			SetNegativeButtonText(values.String(values.StrNo)).
-			SetNegativeButtonCallback(func() {
-				win.navigator.Display(win.navigator.CurrentPage())
-			}).
-			SetCancelable(true).
-			Body(values.String(values.StrActiveDexOrderError))
-
-		win.navigator.ShowModal(m)
+		// Trigger the backend processes shutdown.
+		win.Quit <- struct{}{}
 	}
 
-	// Create window chan event and listen events from window event
+	// quit shuts down, or with an active match shows the warning and shuts
+	// down once the user confirms; the DEX client runs until then. A warning
+	// still showing is replaced, not stacked. Gio reports a closed window
+	// only once it is gone: for the warning a window is opened again, unless
+	// the window failed (destroyErr), and quit says whether it was.
+	var warning app.Modal
+	quit := func(destroyed bool, destroyErr error) (reopened bool) {
+		if shuttingDown.Load() {
+			return false
+		}
+		if warning != nil && win.navigator.TopModal() == warning {
+			win.navigator.DismissModal(warning.ID())
+		}
+		if destroyErr != nil {
+			log.Errorf("The window failed: %v", destroyErr)
+			doShutdown()
+			return false
+		}
+		warning = components.ShowSwapWarning(win.load, win.navigator, components.WarnQuit, "", doShutdown)
+		log.Infof("Quit asked (window closed: %v); active-match warning shown: %v", destroyed, warning != nil)
+		if warning == nil {
+			doShutdown()
+			return false
+		}
+		if destroyed {
+			// Gio opens a new window on the next Event call.
+			win.Window.Option(windowOptions(win.load.AssetsManager.NetType())...)
+		}
+		return destroyed
+	}
+
+	// macOS terminates the app on Cmd+Q with no event: with an active match
+	// it is cancelled and the warning shows instead. Core can hold the
+	// matches' lock through a swap step's wallet call, and this runs on the
+	// main thread: a busy core counts as an active match.
+	terminateAsked := make(chan struct{}, 1)
+	onAppTerminate(func() bool {
+		active := make(chan bool, 1)
+		go func() { active <- len(win.load.AssetsManager.ActiveMatches()) > 0 }()
+		select {
+		case a := <-active:
+			if !a {
+				return true
+			}
+		case <-time.After(time.Second):
+		}
+		select {
+		case terminateAsked <- struct{}{}:
+		default:
+		}
+		return false
+	})
+
+	// Create window chan event and listen events from window event. An ack
+	// is false once the window is gone and stays closed.
 	events := make(chan event.Event)
-	acks := make(chan struct{}, 2)
+	acks := make(chan bool)
 	go func() {
 		for {
 			ev := win.load.Device.ProcessEvent(win.Window)
 			events <- ev
-			<-acks
-			if _, ok := ev.(giouiApp.DestroyEvent); ok {
+			if !<-acks {
 				return
 			}
 		}
@@ -309,23 +339,25 @@ func (win *Window) HandleEvents() {
 		// ready first.
 		select {
 		case <-done:
-			displayShutdownPage(false)
+			quit(false, nil)
+		case <-terminateAsked:
+			quit(false, nil)
 		case <-win.IsShutdown:
 			// backend processes shutdown is complete, exit UI process too.
 			_ = win.load.Device.SetScreenAwake(false)
 			return
 		case e := <-events:
+			open := true
 			switch evt := e.(type) {
 			case giouiApp.DestroyEvent:
-				displayShutdownPage(true)
-				acks <- struct{}{}
+				open = quit(true, evt.Err)
 			case giouiApp.FrameEvent:
 				ops := win.handleFrameEvent(evt)
 				evt.Frame(ops)
 			default:
 				log.Tracef("Unhandled window event %v\n", e)
 			}
-			acks <- struct{}{}
+			acks <- open
 		}
 	}
 }
