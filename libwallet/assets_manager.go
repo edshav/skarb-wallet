@@ -11,6 +11,7 @@ import (
 
 	"github.com/asdine/storm"
 	"github.com/asdine/storm/q"
+	"github.com/jrick/logrotate/rotator"
 	"github.com/monetarium/monetarium-wallet/errors"
 	"github.com/monetarium/skarb-wallet/appos"
 	"github.com/monetarium/skarb-wallet/libwallet/utils"
@@ -44,7 +45,9 @@ type Assets struct {
 // AssetsManager manages the lifecycle of Monetarium wallets.
 type AssetsManager struct {
 	params *sharedW.InitParams
-	Assets *Assets
+	// logRotator is the log file this manager opened; Shutdown closes it.
+	logRotator *rotator.Rotator
+	Assets     *Assets
 
 	shuttingDown chan bool
 	cancelFuncs  []context.CancelFunc
@@ -143,6 +146,7 @@ func NewAssetsManager(rootDir, logDir string, netType utils.NetworkType) (*Asset
 	if err := initLogRotator(filepath.Join(rootDir, logFileName)); err != nil {
 		return nil, errors.Errorf("failed to init logRotator: %v", err.Error())
 	}
+	mgr.logRotator = logRotator
 
 	mwDB, err := storm.Open(filepath.Join(rootDir, walletsDbName))
 	if err != nil {
@@ -262,10 +266,11 @@ func (mgr *AssetsManager) shutdown() {
 		}
 	}
 
-	if logRotator != nil {
+	// Its own rotator: a network switch starts the next manager, and its
+	// rotator, before this one shuts down.
+	if mgr.logRotator != nil {
 		log.Info("Shutting down log rotator")
-		logRotator.Close()
-		log.Info("Shutdown log rotator successfully")
+		mgr.logRotator.Close()
 	}
 }
 
@@ -338,6 +343,9 @@ func (mgr *AssetsManager) markWalletBad(wallet sharedW.Asset) {
 	if !ok {
 		return
 	}
+	// Prepared, so its files are open, and the manager's Shutdown no longer
+	// reaches it: Windows would refuse its delete.
+	wallet.Shutdown()
 
 	mgr.walletsMu.Lock()
 	defer mgr.walletsMu.Unlock()
@@ -488,11 +496,20 @@ func (mgr *AssetsManager) DeleteBadWallet(walletID int) error {
 	if err := mgr.tradingOffForBadWallet(walletID); err != nil {
 		return err
 	}
+	// A wallet that failed to load before Prepare has no root dir: its data
+	// dir would resolve against the working directory.
+	dir := wallet.DataDir()
+	if wallet.RootDir() == "" {
+		dir = filepath.Join(mgr.params.RootDir, dir)
+	}
+	// The files go first: a failure keeps the record, so the delete can be
+	// tried again.
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("removing the wallet's files: %w", err)
+	}
 	if err := mgr.params.DB.DeleteStruct(wallet); err != nil {
 		return utils.TranslateError(err)
 	}
-
-	os.RemoveAll(wallet.DataDir())
 
 	if wallet.GetAssetType() == utils.DCRWalletAsset {
 		delete(mgr.Assets.DCR.BadWallets, walletID)

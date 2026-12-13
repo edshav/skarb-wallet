@@ -92,8 +92,27 @@ func shutdown(mgr *AssetsManager) {
 	}
 }
 
+// freshTips mines a block on the BTC or LTC harness whose tip is nearly a
+// day old: neutrino counts a chain whose newest header is over 24 hours old
+// as not current and fetches no filter headers, so the DEX's wallet for it
+// never syncs, and the tests mine those chains only now and then.
+func freshTips(t *testing.T) {
+	t.Helper()
+	for _, chain := range []string{"btc", "ltc"} {
+		var hdr struct{ Time int64 }
+		raw := nativeCtl(t, chain, "alpha", "getblockheader", nativeCtl(t, chain, "alpha", "getbestblockhash"))
+		if err := json.Unmarshal([]byte(raw), &hdr); err != nil {
+			t.Fatalf("%s tip header %q: %v", chain, raw, err)
+		}
+		if time.Since(time.Unix(hdr.Time, 0)) > 23*time.Hour {
+			nativeCtl(t, chain, "mine-alpha", "1")
+		}
+	}
+}
+
 func newHarnessManager(t *testing.T) *AssetsManager {
 	t.Helper()
+	freshTips(t)
 	dir := t.TempDir()
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
 	if err != nil {
@@ -110,8 +129,22 @@ func newTradingHarness(t *testing.T) *tradingHarness {
 	t.Helper()
 	mgr := newHarnessManager(t)
 	w := newSyncedWallet(t, mgr, "w")
-	if err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup); err != nil {
+	var stagesMu sync.Mutex
+	var stages []string
+	err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup, func(p TradingProgress) {
+		stagesMu.Lock()
+		stages = append(stages, p.Stage)
+		stagesMu.Unlock()
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	// The turn-on reports core's login as the start does.
+	stagesMu.Lock()
+	got := strings.Join(stages, ",")
+	stagesMu.Unlock()
+	if !strings.HasPrefix(got, TradingStageLogin+","+TradingStageCredentials) {
+		t.Errorf("turn-on stages %q", got)
 	}
 	h := &tradingHarness{mgr: mgr, w: w, core: mgr.dex.core}
 	h.acct = uint32(w.ReadInt32ConfigValueForKey(tradingAccountKey, -1))
@@ -122,6 +155,29 @@ func newTradingHarness(t *testing.T) *tradingHarness {
 		})
 	}
 	return h
+}
+
+// cancelBooked cancels an order and waits until core no longer has it
+// booked: a core stopped first leaves the cancel's preimage request
+// unanswered, and the server keeps the order booked until its disconnect
+// timeout, about a minute, for the tests after it to match against. A
+// cancel placed in the order's own epoch can miss it, so the cancel is sent
+// again while the order stays; it fails, harmlessly, for an order already off
+// the book or one a cancel still waits on.
+func cancelBooked(t *testing.T, c *core.Core, id dex.Bytes) {
+	t.Helper()
+	var cancelErr error
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(time.Second) {
+		o, err := c.Order(id)
+		if err == nil && o.Status > order.OrderStatusBooked {
+			return
+		}
+		cancelErr = c.Cancel(id)
+		if time.Now().After(deadline) {
+			t.Errorf("order %s still booked two minutes after its cancel (cancel: %v; order: %v)", id, cancelErr, err)
+			return
+		}
+	}
 }
 
 func waitFor(t *testing.T, what string, d time.Duration, ok func() bool) {
@@ -305,7 +361,7 @@ func TestOrderSkipsExpiryOutput(t *testing.T) {
 	}
 	// Leave no order booked for a client that is gone.
 	id := o.ID
-	t.Cleanup(func() { h.core.Cancel(id) })
+	t.Cleanup(func() { cancelBooked(t, h.core, id) })
 	if !check(o)[plain] {
 		t.Errorf("1-lot order not funded from the plain coin %s", plain)
 	}
@@ -313,6 +369,8 @@ func TestOrderSkipsExpiryOutput(t *testing.T) {
 	// Two lots: only the expiry output could fund them.
 	o, err = order(2)
 	if err == nil {
+		id2 := o.ID
+		t.Cleanup(func() { cancelBooked(t, h.core, id2) })
 		check(o)
 		t.Fatalf("2-lot order placed, funded by %d coins", len(o.FundingCoins))
 	}
@@ -343,7 +401,7 @@ func TestTurnOnResumes(t *testing.T) {
 		t.Fatalf("trading on with core initialized and no VAR wallet")
 	}
 
-	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup); err != ErrTradingSetUp {
+	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup, nil); err != ErrTradingSetUp {
 		t.Fatalf("turn-on with another wallet: %v, want %v", err, ErrTradingSetUp)
 	}
 	if mgr.TradingWalletID() != -1 || c.WalletState(mon.BipID) != nil {
@@ -353,15 +411,60 @@ func TestTurnOnResumes(t *testing.T) {
 		t.Fatal("refused turn-on left core running")
 	}
 
-	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err != nil {
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup, nil); err != nil {
 		t.Fatalf("resumed turn-on: %v", err)
 	}
 	c = mgr.dex.core
 	if mgr.TradingWalletID() != a.GetWalletID() || c.WalletState(mon.BipID) == nil {
 		t.Fatalf("resumed turn-on: trading wallet %d, VAR wallet %v", mgr.TradingWalletID(), c.WalletState(mon.BipID))
 	}
-	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err != ErrTradingSetUp {
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup, nil); err != ErrTradingSetUp {
 		t.Fatalf("turn-on with trading on: %v, want %v", err, ErrTradingSetUp)
+	}
+}
+
+// TestStartFinishesNativeWallets: a turn-on cut short at the BTC wallet's
+// creation, after trading is marked on (a file where core keeps its BTC
+// wallet). No turn-on registers the account, so core holds no server
+// connection; a start after a restart still finishes the turn-on from the
+// server's config: it creates the BTC and LTC wallets.
+func TestStartFinishesNativeWallets(t *testing.T) {
+	mgr := newHarnessManager(t)
+	a := newSyncedWallet(t, mgr, "a")
+	blocker := filepath.Join(mgr.dexDir(), "assetdb", "btc")
+	if err := os.MkdirAll(filepath.Dir(blocker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup, nil); err == nil || !strings.Contains(err.Error(), "btc wallet") {
+		t.Fatalf("turn-on with core's BTC folder blocked: %v, want the BTC wallet's creation failing", err)
+	}
+	if mgr.TradingWalletID() != a.GetWalletID() {
+		t.Fatalf("trading wallet %d after the cut, want %d: the cut must come after the mark", mgr.TradingWalletID(), a.GetWalletID())
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+
+	shutdown(mgr)
+	dir := filepath.Dir(mgr.params.RootDir) // RootDir is under the network's folder
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdown(mgr) })
+	if err := mgr.OpenWallets(hStartup); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.StartTrading(hStartup, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uint32{btc.BipID, ltc.BipID} {
+		if mgr.dex.core.WalletState(id) == nil {
+			t.Errorf("start after the cut: no %s wallet in core, want the turn-on finished", dex.BipIDSymbol(id))
+		}
 	}
 }
 
@@ -374,7 +477,7 @@ func TestRefusedTurnOnLeavesNoBinding(t *testing.T) {
 	mgr := newHarnessManager(t)
 	a := newSyncedWallet(t, mgr, "a")
 	b := newSyncedWallet(t, mgr, "b")
-	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup); err != nil {
+	if err := mgr.TurnOnTrading(a.GetWalletID(), hSpend, hStartup, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The mark lost, core restarted: core holds a's VAR wallet, trading off.
@@ -387,10 +490,10 @@ func TestRefusedTurnOnLeavesNoBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup); err != ErrTradingSetUp {
+	if err := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup, nil); err != ErrTradingSetUp {
 		t.Fatalf("turn-on with another wallet: %v, want %v", err, ErrTradingSetUp)
 	}
-	if err := mgr.TurnOnTrading(a.GetWalletID(), spend2, hStartup); err != nil {
+	if err := mgr.TurnOnTrading(a.GetWalletID(), spend2, hStartup, nil); err != nil {
 		t.Fatalf("resumed turn-on: %v", err)
 	}
 	acct := uint32(a.ReadInt32ConfigValueForKey(tradingAccountKey, -1))
@@ -427,6 +530,7 @@ func TestRefusedTurnOnLeavesNoBinding(t *testing.T) {
 // checked: the server may revoke it while the restart keeps Skarb away. The restart is
 // in-process, so the hand-over is checked by a deposit address, not assumed.
 func TestLoginAtStart(t *testing.T) {
+	freshTips(t) // its manager is not newHarnessManager's
 	const newStartup = "new startup pass"
 	dir := t.TempDir()
 	open := func() *AssetsManager {
@@ -441,7 +545,7 @@ func TestLoginAtStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := newSyncedWallet(t, mgr, "w")
-	if err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup); err != nil {
+	if err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup, nil); err != nil {
 		t.Fatal(err)
 	}
 	h := &tradingHarness{mgr: mgr, w: w, core: mgr.dex.core}
@@ -492,9 +596,9 @@ func TestLoginAtStart(t *testing.T) {
 	}
 	var stagesMu sync.Mutex
 	var stages []string
-	err = mgr.StartTrading(newStartup, func(s string) {
+	err = mgr.StartTrading(newStartup, func(p TradingProgress) {
 		stagesMu.Lock()
-		stages = append(stages, s)
+		stages = append(stages, p.Stage)
 		stagesMu.Unlock()
 	})
 	if err != nil {
@@ -507,7 +611,7 @@ func TestLoginAtStart(t *testing.T) {
 		t.Errorf("login stages %q", got)
 	}
 	c := mgr.dex.core
-	t.Cleanup(func() { c.Cancel(o.ID) })
+	t.Cleanup(func() { cancelBooked(t, c, o.ID) })
 	// Login itself unlocks the wallets an active order needs (VAR, BTC) and
 	// the bond asset's with a target tier set (VAR); LTC, which neither
 	// needs, is the one only StartTrading unlocks.
@@ -573,7 +677,7 @@ func TestSendSkipsOrderCoins(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := o.ID
-	t.Cleanup(func() { h.core.Cancel(id) })
+	t.Cleanup(func() { cancelBooked(t, h.core, id) })
 	h.fund(t, 1, 0) // a coin of Skarb's own, enough for the send
 	mineVAR(t, 2)   // the funding coins confirmed, so Skarb would list them
 	time.Sleep(3 * time.Second)
@@ -786,7 +890,12 @@ func TestTradingAccountSends(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := o.ID
-	t.Cleanup(func() { h.core.Cancel(id) })
+	cancelled := false // the test stops core before its cleanups run
+	t.Cleanup(func() {
+		if !cancelled {
+			cancelBooked(t, h.core, id)
+		}
+	})
 	// Spent, not locked: else the lock check refuses and the publish's
 	// double spend is not what is tested.
 	for _, u := range shown {
@@ -801,6 +910,8 @@ func TestTradingAccountSends(t *testing.T) {
 
 	h.fund(t, 1, 0) // a coin of Skarb's own: the order took the others
 	h.settle(t)
+	cancelBooked(t, h.core, id)
+	cancelled = true
 	h.mgr.stopCore(false)
 	if _, err := h.send(t, 10_000_000, nil); !errors.Is(err, ErrTradingNotRunning) {
 		t.Errorf("send with core stopped: %v, want %v", err, ErrTradingNotRunning)
@@ -903,7 +1014,7 @@ func TestTradingAccountSKA(t *testing.T) {
 		Host: vardexHosts[utils.Simulation], IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 10e8, Rate: 1_000_000,
 	}
 	if o, err := h.core.Trade([]byte(hStartup), big); err == nil {
-		h.core.Cancel(o.ID)
+		t.Cleanup(func() { cancelBooked(t, h.core, o.ID) })
 		t.Error("10 VAR order funded with about 3 VAR in the account")
 	} else if !strings.Contains(err.Error(), "not enough to cover") {
 		t.Errorf("10 VAR order: %v, want refused for funds", err)
@@ -915,7 +1026,7 @@ func TestTradingAccountSKA(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := o.ID
-	t.Cleanup(func() { h.core.Cancel(id) })
+	t.Cleanup(func() { cancelBooked(t, h.core, id) })
 	for _, c := range o.FundingCoins {
 		txid, vout, _ := strings.Cut(c.StringID, ":")
 		hash, _ := chainhash.NewHashFromStr(txid)
@@ -1626,7 +1737,7 @@ func TestResetThenSwitch(t *testing.T) {
 	h := newTradingHarness(t)
 	h.ltcSynced(t)
 	w2 := newSyncedWallet(t, h.mgr, "w2")
-	if err := h.mgr.TurnOnTrading(w2.GetWalletID(), hSpend, hStartup); !errors.Is(err, ErrTradingSetUp) {
+	if err := h.mgr.TurnOnTrading(w2.GetWalletID(), hSpend, hStartup, nil); !errors.Is(err, ErrTradingSetUp) {
 		t.Fatalf("turn-on with another wallet before the reset: %v, want %v", err, ErrTradingSetUp)
 	}
 	if err := h.mgr.ResetTrading(hStartup); err != nil {
@@ -1641,7 +1752,7 @@ func TestResetThenSwitch(t *testing.T) {
 	if got := h.w.ReadInt32ConfigValueForKey(tradingAccountKey, -1); got != int32(h.acct) {
 		t.Errorf("first wallet's trading account %d, want %d", got, h.acct)
 	}
-	if err := h.mgr.TurnOnTrading(w2.GetWalletID(), hSpend, hStartup); err != nil {
+	if err := h.mgr.TurnOnTrading(w2.GetWalletID(), hSpend, hStartup, nil); err != nil {
 		t.Fatalf("turn-on with another wallet after the reset: %v", err)
 	}
 	want, err := h.mgr.DEXAppSeed(w2.GetWalletID(), hSpend)
@@ -1650,6 +1761,145 @@ func TestResetThenSwitch(t *testing.T) {
 	}
 	if got, err := h.mgr.dex.core.ExportSeed([]byte(hStartup)); err != nil || got != want {
 		t.Errorf("core's seed after the switch is not the second wallet's (%v)", err)
+	}
+}
+
+// TestTurnOnStopsResetCore: trading off with core's data kept, as the bad
+// trading wallet's delete leaves it, Skarb restarted, and core running with
+// no VAR wallet, as a reset's wait keeps it. A turn-on of the trading wallet,
+// restored, stops that core and starts its own, with the VAR wallet on the
+// trading account, and the wallet no longer reads as deleted.
+func TestTurnOnStopsResetCore(t *testing.T) {
+	h := newTradingHarness(t)
+	if err := h.mgr.tradingOffForBadWallet(h.w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	shutdown(h.mgr)
+	dir := filepath.Dir(h.mgr.params.RootDir) // RootDir is under the network's folder
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdown(mgr) })
+	if err := mgr.OpenWallets(hStartup); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := mgr.TradingWalletDeleted(); !deleted || err != nil {
+		t.Fatalf("after the delete and a restart: deleted %v, %v; want true", deleted, err)
+	}
+	mon.SetHostWallet(nil, nil, 0)
+	running, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := mgr.WalletWithID(h.w.GetWalletID()).(*dcr.Asset)
+	w.SaveUserConfigValue(sharedW.SpvPersistentPeerAddressesConfigKey, "127.0.0.1:19660;127.0.0.1:19670")
+	if err := w.SpvSync(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the restarted wallet synced", 2*time.Minute, func() bool { return w.IsSynced() })
+	if err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup, nil); err != nil {
+		t.Fatalf("turn-on with core running: %v", err)
+	}
+	if mgr.dex.core == running {
+		t.Error("the turn-on kept the running core, want its own")
+	}
+	if st := mgr.dex.core.WalletState(mon.BipID); st == nil || !st.Running {
+		t.Errorf("core's VAR wallet after the turn-on: %+v, want it running", st)
+	}
+	if deleted, err := mgr.TradingWalletDeleted(); deleted || err != nil {
+		t.Errorf("after the turn-on: deleted %v, %v; want false", deleted, err)
+	}
+}
+
+// TestTradingOffReset: a bond posted and an order on VAR/BTC booked, then the
+// trading wallet deleted after it failed to load, core's data kept, and Skarb
+// restarted: trading off. A reset check, core's BTC wallet held as not synced,
+// lists the bond, the order (its VAR wallet not opened: none is handed over)
+// and the sync wait at once, and keeps core running, logged out: its login
+// sent a blind cancel for the order, which core did not load, and the server
+// takes the order off the book once that core answers the cancel's preimage
+// request, within 40 seconds (under three 15-second epochs). A stopped core
+// would leave it booked until the server's disconnect timeout. The next check
+// runs on the kept core.
+func TestTradingOffReset(t *testing.T) {
+	h := newTradingHarness(t)
+	h.postBond(t)
+	h.fund(t, 3, 0)
+	h.settle(t)
+	// No buy on the book for this sell to match.
+	const rate = 1_000_000
+	book, err := h.core.Book(vardexHosts[utils.Simulation], mon.BipID, btc.BipID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range append(book.Buys, book.Epoch...) {
+		if !b.Sell && b.MsgRate >= rate {
+			t.Fatalf("a buy at %d on VAR/BTC, which the test's sell at %d would match", b.MsgRate, rate)
+		}
+	}
+	o, err := h.core.Trade([]byte(hStartup), &core.TradeForm{
+		Host: vardexHosts[utils.Simulation], IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: rate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := false
+	t.Cleanup(func() {
+		if !restarted {
+			h.core.Cancel(o.ID)
+		}
+	})
+	waitFor(t, "the order booked", time.Minute, func() bool {
+		ord, err := h.core.Order(o.ID)
+		return err == nil && ord.Status == order.OrderStatusBooked
+	})
+	restarted = true
+	if err := h.mgr.tradingOffForBadWallet(h.w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	shutdown(h.mgr)
+	// The server unbooks the order a minute (the harness's broadcast
+	// timeout) after the connection ends, so the check must log in sooner.
+	disconnected := time.Now()
+	dir := filepath.Dir(h.mgr.params.RootDir) // RootDir is under the network's folder
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdown(mgr) })
+	if err := mgr.OpenWallets(hStartup); err != nil {
+		t.Fatal(err)
+	}
+
+	// The harness syncs core's BTC wallet at once: held as not synced.
+	walletSynced = func(*core.WalletState) bool { return false }
+	t.Cleanup(func() { walletSynced = func(st *core.WalletState) bool { return st.Synced } })
+	check := func(what string) {
+		t.Helper()
+		_, err := mgr.CheckTradingReset(hStartup)
+		var b *TradingResetBlockedError
+		if !errors.As(err, &b) || !b.Syncing || len(b.Bonds) == 0 || !slices.Contains(b.NotOpened, "VAR") {
+			t.Fatalf("%s: %v, want the bond, the order's VAR not opened and the sync wait", what, err)
+		}
+	}
+	if d := time.Since(disconnected); d > 40*time.Second {
+		t.Fatalf("the check starts %v after the disconnect: too late to tell the blind cancel from the server's timeout", d)
+	}
+	check("check")
+	kept := mgr.dex.core
+	if kept == nil {
+		time.Sleep(75 * time.Second) // the shared book: the server unbooks the order a minute after the stop
+		t.Fatal("core stopped by a check that listed an order, want it kept: only a running core completes its login's blind cancel")
+	}
+	// Under three epochs, inside the minute a stopped core would leave it.
+	waitFor(t, "the order off the VAR/BTC book: the check's blind cancel", 40*time.Second, func() bool {
+		b, err := kept.Book(vardexHosts[utils.Simulation], mon.BipID, btc.BipID)
+		return err == nil && len(b.Buys)+len(b.Sells)+len(b.Epoch) == 0
+	})
+	check("check on the kept core")
+	if mgr.dex.core != kept {
+		t.Error("the second check started another core, want the kept one")
 	}
 }
 
@@ -1692,7 +1942,7 @@ func TestResetBrokenWalletOrder(t *testing.T) {
 	// Leave no order booked for a client that is gone.
 	t.Cleanup(func() {
 		for _, id := range ids {
-			h.core.Cancel(id)
+			cancelBooked(t, h.core, id)
 		}
 	})
 	if st := h.core.WalletState(btc.BipID); st == nil || st.Running {

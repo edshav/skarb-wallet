@@ -16,6 +16,7 @@ require (
 	github.com/decred/vspd/types/v3 v3.0.0
 	github.com/dgraph-io/badger v1.6.2
 	github.com/gen2brain/beeep v0.0.0-20220402123239-6a3042f4b71a
+	github.com/godbus/dbus/v5 v5.1.0
 	github.com/gomarkdown/markdown v0.0.0-20230922105210-14b16010c2ee
 	github.com/jessevdk/go-flags v1.5.0
 	github.com/jrick/logrotate v1.0.0
@@ -145,7 +146,6 @@ require (
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/go-text/typesetting v0.2.1 // indirect
 	github.com/go-toast/toast v0.0.0-20190211030409-01e6764cf0a4 // indirect
-	github.com/godbus/dbus/v5 v5.1.0 // indirect
 	github.com/gofrs/flock v0.8.1 // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 // indirect
@@ -237,8 +237,11 @@ replace github.com/lib/pq => github.com/lib/pq v1.10.4
 
 // https://github.com/ukane-philemon/dcrdex/tree/btc-node
 
+// Skarb's patch: macOS asks the app before it terminates (Cmd+Q).
+replace gioui.org => ./_vendored/gioui
+
 replace gioui.org/cpu => ./_vendored/gioui-cpu
 
 replace gioui.org/shader => ./_vendored/gioui-shader
 
-replace decred.org/dcrdex => github.com/monetarium/monetarium-dex v1.0.7-0.20261203143543-bac17e507e7e
+replace decred.org/dcrdex => github.com/monetarium/monetarium-dex v1.0.7-0.20261209143819-593deed001fc

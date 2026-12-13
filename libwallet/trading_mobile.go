@@ -17,7 +17,7 @@ func (mgr *AssetsManager) TradingAvailable() bool { return false }
 
 func (mgr *AssetsManager) TradingWalletID() int { return -1 }
 
-func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass string) error {
+func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass string, progress func(TradingProgress)) error {
 	return ErrTradingNotAvailable
 }
 
@@ -25,7 +25,9 @@ func (mgr *AssetsManager) stopDEX() {}
 
 func (mgr *AssetsManager) waitTurnOn() {}
 
-func (mgr *AssetsManager) StartTrading(startupPass string, stage func(string)) error { return nil }
+func (mgr *AssetsManager) StartTrading(startupPass string, progress func(TradingProgress)) error {
+	return nil
+}
 
 // ChangeSpendingPassphrase changes a wallet's spending passphrase: no wallet
 // trades on mobile.
@@ -65,3 +67,5 @@ func (mgr *AssetsManager) resetForDelete(walletID int, privPass, startupPass str
 }
 
 func (mgr *AssetsManager) tradingOffForBadWallet(walletID int) error { return nil }
+
+func (mgr *AssetsManager) TradingWalletDeleted() (bool, error) { return false, nil }
