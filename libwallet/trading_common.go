@@ -43,6 +43,9 @@ const (
 	TradingStageSync = "sync"
 	// TradingStageRestoring: restoring the VARDEX account (account discovery).
 	TradingStageRestoring = "restoring"
+	// TradingStageCancel: waiting, up to two minutes, before core stops, as
+	// the VARDEX server may still ask it to finish a cancel its login sent.
+	TradingStageCancel = "cancel"
 )
 
 // TradingProgress is one report of a turn-on or a start.
