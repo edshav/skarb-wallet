@@ -1,6 +1,10 @@
 package values
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -106,4 +110,56 @@ func keysOf(t *testing.T, source string) map[string]struct{} {
 		out[key] = struct{}{}
 	}
 	return out
+}
+
+// TestTradingStringsLocalized checks that every key the trading screens use
+// is in both offered locales (screens.md): each values.Str* named in a
+// ui/page trading_*.go file, and each values.StrTrading* anywhere in ui/.
+func TestTradingStringsLocalized(t *testing.T) {
+	src, err := os.ReadFile("strings.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyOf := make(map[string]string) // const name → key
+	for _, m := range regexp.MustCompile(`(?m)^\s*(Str\w+)\s*=\s*"([^"]+)"`).FindAllStringSubmatch(string(src), -1) {
+		keyOf[m[1]] = m[2]
+	}
+	used := make(map[string]bool)
+	ref := regexp.MustCompile(`values\.(Str[A-Z]\w*)\b`)
+	err = filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		screen := strings.HasPrefix(filepath.Base(path), "trading_") && strings.Contains(filepath.ToSlash(path), "/page/")
+		for _, m := range ref.FindAllStringSubmatch(string(body), -1) {
+			if screen || strings.HasPrefix(m[1], "StrTrading") {
+				used[m[1]] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !used["StrResetTradingData"] || !used["StrTradingResetWait"] {
+		t.Fatalf("found %d trading keys, not the screens' own: the file scan is broken", len(used))
+	}
+	en, uk := keysOf(t, localizable.EN), keysOf(t, localizable.UK)
+	for name := range used {
+		key, ok := keyOf[name]
+		if !ok {
+			t.Errorf("values.%s: no key in strings.go", name)
+			continue
+		}
+		if _, ok := en[key]; !ok {
+			t.Errorf("%s (%q) is not in en.go", name, key)
+		}
+		if _, ok := uk[key]; !ok {
+			t.Errorf("%s (%q) is not in uk.go", name, key)
+		}
+	}
 }

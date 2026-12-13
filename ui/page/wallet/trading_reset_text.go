@@ -10,25 +10,44 @@ import (
 	"github.com/monetarium/skarb-wallet/ui/values"
 )
 
+// tradingLine is a line of a refused delete, reset or switch: a blocker with
+// its way out, and the screen that holds it, if any.
+type tradingLine struct {
+	text, screen string
+}
+
 // tradingResetText is the text for a refused reset of the trading data, or a
 // refused delete of the trading wallet: each blocker with its way out.
 func tradingResetText(err error) string {
+	var texts []string
+	for _, l := range tradingResetLines(err, true) {
+		texts = append(texts, l.text)
+	}
+	return strings.Join(texts, "\n")
+}
+
+// tradingResetLines is the refusal of a delete, reset or switch: for a
+// blocked one, a heading, then a line per blocker naming its screen. on is
+// whether trading is on: with it off, no screen disables the VARDEX account,
+// so the server line, which offers that, is left out.
+func tradingResetLines(err error, on bool) []tradingLine {
 	var blocked *libwallet.TradingResetBlockedError
 	switch {
 	case errors.As(err, &blocked):
 	case errors.Is(err, libwallet.ErrTradingTurningOn):
-		return values.String(values.StrTradingResetWait)
+		return []tradingLine{{text: values.String(values.StrTradingResetWait)}}
 	case errors.Is(err, libwallet.ErrTradingNotRunning):
-		return values.String(values.StrTradingResetNotRunning)
+		return []tradingLine{{text: values.String(values.StrTradingResetNotRunning)}}
 	default:
-		return values.TranslateErr(err.Error())
+		return []tradingLine{{text: values.TranslateErr(err.Error())}}
 	}
-	lines := []string{values.String(values.StrTradingResetBlocked)}
+	orders, bond := values.String(values.StrOrders), values.String(values.StrBond)
+	lines := []tradingLine{{text: values.String(values.StrTradingResetBlocked)}}
 	if blocked.Match {
-		lines = append(lines, values.String(values.StrTradingResetActive))
+		lines = append(lines, tradingLine{values.String(values.StrTradingResetActive), orders})
 	}
 	if blocked.Booked {
-		lines = append(lines, values.String(values.StrTradingResetBooked))
+		lines = append(lines, tradingLine{values.String(values.StrTradingResetBooked), orders})
 	}
 	if len(blocked.Bonds) > 0 {
 		last := blocked.Bonds[0].RefundAfter
@@ -42,20 +61,20 @@ func tradingResetText(err error) string {
 		// still named.
 		switch {
 		case blocked.Disabled:
-			lines = append(lines, values.StringF(values.StrTradingResetBondDisabled, date))
+			lines = append(lines, tradingLine{values.StringF(values.StrTradingResetBondDisabled, date), bond})
 		case blocked.Renewal || blocked.ServerUnreached:
-			lines = append(lines, values.StringF(values.StrTradingResetBond, date))
+			lines = append(lines, tradingLine{values.StringF(values.StrTradingResetBond, date), bond})
 		default:
-			lines = append(lines, values.StringF(values.StrTradingResetBondOff, date))
+			lines = append(lines, tradingLine{values.StringF(values.StrTradingResetBondOff, date), bond})
 		}
-		if blocked.ServerUnreached {
-			lines = append(lines, values.StringF(values.StrTradingResetServer, date))
+		if blocked.ServerUnreached && on {
+			lines = append(lines, tradingLine{values.StringF(values.StrTradingResetServer, date), bond})
 		}
 	}
 	// The bond line names turning renewal off, unless it is a disabled
 	// account's.
 	if blocked.Renewal && (len(blocked.Bonds) == 0 || blocked.Disabled) {
-		lines = append(lines, values.String(values.StrTradingResetRenewal))
+		lines = append(lines, tradingLine{values.String(values.StrTradingResetRenewal), bond})
 	}
 	for _, b := range blocked.Balances {
 		key := values.StrTradingResetBalance
@@ -63,12 +82,15 @@ func tradingResetText(err error) string {
 		if strings.ContainsRune("AEFHILMNORSX", rune(b.Symbol[0])) {
 			key = values.StrTradingResetBalanceAn
 		}
-		lines = append(lines, values.StringF(key, b.Symbol, tradingAmount(b)))
+		lines = append(lines, tradingLine{values.StringF(key, b.Symbol, tradingAmount(b)), b.Symbol})
 	}
 	for _, sym := range blocked.NotOpened {
-		lines = append(lines, values.StringF(values.StrTradingResetNotOpened, sym))
+		lines = append(lines, tradingLine{text: values.StringF(values.StrTradingResetNotOpened, sym)})
 	}
-	return strings.Join(lines, "\n")
+	if blocked.Syncing {
+		lines = append(lines, tradingLine{text: values.String(values.StrTradingResetSyncing)})
+	}
+	return lines
 }
 
 // tradingResetConfirmText is the confirm of a reset, or of the trading

@@ -835,6 +835,14 @@ func (swmp *SingleWalletMasterPage) walletDropdownLayout(gtx C) D {
 				return components.WalletHighlightLabel(swmp.Theme, gtx, textSize, values.String(values.StrWatchOnly))
 			})
 		}),
+		layout.Rigid(func(gtx C) D {
+			if swmp.selectedWallet.GetWalletID() != swmp.AssetsManager.TradingWalletID() {
+				return D{}
+			}
+			return layout.Inset{Left: values.MarginPadding10}.Layout(gtx, func(gtx C) D {
+				return TradingBadge(swmp.Theme, gtx)
+			})
+		}),
 	)
 }
 

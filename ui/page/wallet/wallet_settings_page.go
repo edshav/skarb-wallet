@@ -57,6 +57,7 @@ type SettingsPage struct {
 	changeWalletName, addAccount, deleteWallet *cryptomaterial.Clickable
 	verifyMessage, validateAddr, signMessage   *cryptomaterial.Clickable
 	updateConnectToPeer, setGapLimit           *cryptomaterial.Clickable
+	tradingAction                              *cryptomaterial.Clickable
 
 	backButton cryptomaterial.IconButton
 	infoButton cryptomaterial.IconButton
@@ -98,6 +99,7 @@ func NewSettingsPage(l *load.Load, wallet sharedW.Asset, walletCallbackFunc func
 		validateAddr:        l.Theme.NewClickable(false),
 		signMessage:         l.Theme.NewClickable(false),
 		updateConnectToPeer: l.Theme.NewClickable(false),
+		tradingAction:       l.Theme.NewClickable(false),
 
 		spendUnconfirmed: l.Theme.Switch(),
 		connectToPeer:    l.Theme.Switch(),
@@ -192,6 +194,7 @@ func (pg *SettingsPage) loadWalletAccount() {
 func (pg *SettingsPage) Layout(gtx C) D {
 	w := []func(gtx C) D{
 		pg.generalSection(),
+		pg.tradingSection(),
 		pg.securityTools(),
 		pg.debug(),
 		pg.dangerZone(),
@@ -528,20 +531,16 @@ func (pg *SettingsPage) deleteWalletModal() {
 				return false
 			}
 
+			if pg.AssetsManager.TradingWalletID() == pg.wallet.GetWalletID() {
+				pg.ParentWindow().ShowModal(pg.deleteTradingWalletModal(walletDeleted))
+				return true
+			}
+
 			walletPasswordModal := modal.NewCreatePasswordModal(pg.Load).
 				EnableName(false).
 				EnableConfirmPassword(false).
 				Title(values.String(values.StrConfirmToRemove)).
 				SetPositiveButtonCallback(func(_, password string, pm *modal.CreatePasswordModal) bool {
-					if pg.AssetsManager.TradingWalletID() == pg.wallet.GetWalletID() {
-						if err := pg.wallet.UnlockWallet(password); err != nil {
-							pm.SetError(err.Error())
-							return false
-						}
-						pg.wallet.LockWallet()
-						pg.ParentWindow().ShowModal(pg.deleteTradingWalletModal(password, walletDeleted))
-						return true
-					}
 					err := pg.AssetsManager.DeleteWallet(pg.wallet.GetWalletID(), password, "")
 					if err != nil {
 						pm.SetError(tradingResetText(err)) // a turn-on under way: the wait line
@@ -561,9 +560,10 @@ func (pg *SettingsPage) deleteWalletModal() {
 }
 
 // deleteTradingWalletModal asks the startup password for the trading wallet's
-// delete, which first resets the trading data: a refusal names its
-// blockers, else a confirm names what it deletes.
-func (pg *SettingsPage) deleteTradingWalletModal(password string, walletDeleted func()) *modal.CreatePasswordModal {
+// delete, which first resets the trading data: a refusal names its blockers
+// before the spending passphrase is asked; else the spending passphrase, then
+// a confirm that names what it deletes.
+func (pg *SettingsPage) deleteTradingWalletModal(walletDeleted func()) *modal.CreatePasswordModal {
 	startupModal := modal.NewCreatePasswordModal(pg.Load).
 		EnableName(false).
 		EnableConfirmPassword(false).
@@ -571,31 +571,47 @@ func (pg *SettingsPage) deleteTradingWalletModal(password string, walletDeleted 
 		PasswordHint(values.String(values.StrStartupPassword)).
 		SetDescription(values.String(values.StrTradingDeleteReason)).
 		SetPositiveButtonCallback(func(_, startup string, pm *modal.CreatePasswordModal) bool {
-			dust, err := pg.AssetsManager.CheckTradingReset(startup)
-			if err != nil {
+			dust, field, err := checkResetStartup(startup, pg.AssetsManager.VerifyStartupPassphrase, pg.AssetsManager.CheckTradingReset)
+			if field != "" {
+				pm.SetError(field)
+				return false
+			}
+			if listedRefusal(err) {
+				pg.showTradingRefusal(values.String(values.StrRemoveWallet), err)
+				return true
+			} else if err != nil {
 				pm.SetError(tradingResetText(err))
 				return false
 			}
-			confirm := modal.NewCustomModal(pg.Load).
-				Title(values.String(values.StrRemoveWallet)).
-				Body(tradingResetConfirmText(dust)).
-				SetNegativeButtonText(values.String(values.StrCancel)).
-				SetPositiveButtonText(values.String(values.StrRemove)).
-				PositiveButtonStyle(pg.Load.Theme.Color.Surface, pg.Load.Theme.Color.Danger).
-				SetPositiveButtonCallback(func(_ bool, im *modal.InfoModal) bool {
-					if err := pg.AssetsManager.DeleteWallet(pg.wallet.GetWalletID(), password, startup); err != nil {
-						im.Dismiss()
-						pg.ParentWindow().ShowModal(modal.NewErrorModal(pg.Load, tradingResetText(err), modal.DefaultClickFunc()))
-						return true
+			spendingModal := modal.NewCreatePasswordModal(pg.Load).
+				EnableName(false).
+				EnableConfirmPassword(false).
+				Title(values.String(values.StrConfirmToRemove)).
+				SetPositiveButtonCallback(func(_, password string, sm *modal.CreatePasswordModal) bool {
+					if err := pg.wallet.UnlockWallet(password); err != nil {
+						sm.SetError(err.Error())
+						return false
 					}
-					im.Dismiss()
-					walletDeleted()
+					pg.wallet.LockWallet()
+					confirm := newTradingConfirm(pg.Load, values.String(values.StrRemoveWallet), tradingResetConfirmText(dust), values.String(values.StrRemove),
+						func(im *modal.InfoModal) bool {
+							if err := pg.AssetsManager.DeleteWallet(pg.wallet.GetWalletID(), password, startup); err != nil {
+								im.Dismiss()
+								pg.showTradingRefusal(values.String(values.StrRemoveWallet), err)
+								return true
+							}
+							im.Dismiss()
+							walletDeleted()
+							return true
+						})
+					pg.ParentWindow().ShowModal(confirm)
 					return true
 				})
-			pg.ParentWindow().ShowModal(confirm)
+			pg.ParentWindow().ShowModal(spendingModal)
 			return true
 		})
 	startupModal.SetPasswordTitleVisibility(false)
+	startupModal.AlwaysShowPasswordHint()
 	return startupModal
 }
 
@@ -782,6 +798,10 @@ func (pg *SettingsPage) HandleUserInteractions(gtx C) {
 
 	if pg.deleteWallet.Clicked(gtx) {
 		pg.deleteWalletModal()
+	}
+
+	if pg.tradingAction.Clicked(gtx) {
+		pg.handleTradingAction()
 	}
 
 	if pg.changeWalletName.Clicked(gtx) {

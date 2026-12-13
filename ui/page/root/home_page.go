@@ -71,6 +71,10 @@ type HomePage struct {
 	drawerOpen bool
 	menuClick  *cryptomaterial.Clickable
 	scrimClick *cryptomaterial.Clickable
+
+	// tradingWalletID is the trading wallet, -1 with trading off; read each
+	// frame, as the wallet list is.
+	tradingWalletID int
 }
 
 type walletEntry struct {
@@ -91,6 +95,7 @@ func NewHomePage(l *load.Load) *HomePage {
 		menuClick:         l.Theme.NewClickable(true),
 		scrimClick:        l.Theme.NewClickable(false),
 		selectedWalletID:  -1,
+		tradingWalletID:   -1,
 	}
 
 	return hp
@@ -418,6 +423,7 @@ func (hp *HomePage) HandleUserInteractions(gtx layout.Context) {
 // Layout draws sidebar + subpage.
 func (hp *HomePage) Layout(gtx layout.Context) layout.Dimensions {
 	hp.refreshWalletList()
+	hp.tradingWalletID = hp.AssetsManager.TradingWalletID()
 	// Header wallet dropdown switches the page's wallet in place without
 	// going through openWallet, so selectedWalletID would stay on the
 	// previous wallet. Follow the page that's actually showing.
@@ -578,6 +584,9 @@ func (hp *HomePage) layoutSidebar(gtx layout.Context) layout.Dimensions {
 		layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
 		layout.Rigid(hp.Theme.Separator().Layout),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
+	}
+	children = append(children, hp.tradingGroup()...)
+	children = append(children,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -610,7 +619,7 @@ func (hp *HomePage) layoutSidebar(gtx layout.Context) layout.Dimensions {
 				return hp.layoutWalletEntry(gtx, &hp.walletEntries[i])
 			})
 		}),
-	}
+	)
 
 	return cryptomaterial.LinearLayout{
 		Width:       cryptomaterial.MatchParent,
@@ -650,6 +659,14 @@ func (hp *HomePage) layoutWalletEntry(gtx layout.Context, e *walletEntry) layout
 						lbl.Font.Weight = nameWeight
 						lbl.MaxLines = 1
 						return lbl.Layout(gtx)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						if e.wallet.GetWalletID() != hp.tradingWalletID {
+							return layout.Dimensions{}
+						}
+						return layout.Inset{Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return walletpage.TradingBadge(hp.Theme, gtx)
+						})
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						ic := hp.Theme.Icons.ChevronRight
