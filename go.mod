@@ -237,8 +237,11 @@ replace github.com/lib/pq => github.com/lib/pq v1.10.4
 
 // https://github.com/ukane-philemon/dcrdex/tree/btc-node
 
+// Skarb's patch: macOS asks the app before it terminates (Cmd+Q).
+replace gioui.org => ./_vendored/gioui
+
 replace gioui.org/cpu => ./_vendored/gioui-cpu
 
 replace gioui.org/shader => ./_vendored/gioui-shader
 
-replace decred.org/dcrdex => github.com/monetarium/monetarium-dex v1.0.7-0.20261203143543-bac17e507e7e
+replace decred.org/dcrdex => github.com/monetarium/monetarium-dex v1.0.7-0.20261209143819-593deed001fc

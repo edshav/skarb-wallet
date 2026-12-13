@@ -257,10 +257,17 @@ func (hp *HomePage) toggleWalletSync(wallet sharedW.Asset, unlock load.NeedUnloc
 		return
 	}
 	if wallet.IsConnectedToNetwork() {
-		wallet.EnableSyncShuttingDown()
-		go wallet.CancelSync()
-		if unlock != nil {
-			unlock(false)
+		stop := func() {
+			wallet.EnableSyncShuttingDown()
+			go wallet.CancelSync()
+			if unlock != nil {
+				unlock(false)
+			}
+		}
+		// The DEX's VAR wallet syncs through the trading wallet's sync.
+		if wallet.GetWalletID() != hp.AssetsManager.TradingWalletID() ||
+			components.ShowSwapWarning(hp.Load, hp.ParentWindow(), components.WarnSyncOff, "", stop) == nil {
+			stop()
 		}
 		return
 	}
