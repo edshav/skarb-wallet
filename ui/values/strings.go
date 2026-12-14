@@ -1283,5 +1283,6 @@ const (
 	StrTradingSyncing             = "tradingSyncing"
 	StrTradingWaiting             = "tradingWaiting"
 	StrRestoringVARDEXAccount     = "restoringVARDEXAccount"
+	StrCancellingOpenOrder        = "cancellingOpenOrder"
 	StrTradingRestoreWallet       = "tradingRestoreWallet"
 )

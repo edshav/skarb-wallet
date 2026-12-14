@@ -70,8 +70,9 @@ func TestTradingFlow(t *testing.T) {
 }
 
 // TestTurnOnProgress checks the turn-on's progress rows: the login, then a
-// row per wallet core syncs, each with its state. No restoring row: nothing
-// reports that stage until step 7.
+// row per wallet core syncs, each with its state; the cancel wait shows
+// alone, whatever syncs were reported. No restoring row: nothing reports
+// that stage until step 7.
 func TestTurnOnProgress(t *testing.T) {
 	login := values.String(values.StrLoggingInToVARDEX)
 	done := values.String(values.StrDone)
@@ -86,6 +87,8 @@ func TestTurnOnProgress(t *testing.T) {
 		{"not reported yet", "", nil, []progressRow{{login, ""}}},
 		{"login", libwallet.TradingStageLogin, nil, []progressRow{{login, ""}}},
 		{"login, server", libwallet.TradingStageServer, nil, []progressRow{{login, ""}}},
+		{"cancel", libwallet.TradingStageCancel, nil, []progressRow{{values.String(values.StrCancellingOpenOrder), ""}}},
+		{"cancel, syncs reported before", libwallet.TradingStageCancel, syncs, []progressRow{{values.String(values.StrCancellingOpenOrder), ""}}},
 		{"sync", libwallet.TradingStageSync, syncs, []progressRow{{login, done},
 			{btc, values.StringF(values.StrTradingSyncing, 45)}, {ltc, done}}},
 	} {
