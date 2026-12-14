@@ -278,9 +278,13 @@ func testRestoreBonds(t *testing.T, late bool) {
 		expiry := time.Unix(int64(bonds[0].LockTime-x.BondExpiry), 0)
 		quarter := expiry.Sub(c.postedAt) / 4
 		if late {
-			for time.Until(expiry) > quarter*3/4 {
+			// Start as the last quarter opens: the restores run one after
+			// another, the third discovery about 66 s after the wait, and
+			// the bonds expire within seconds of each other.
+			start := expiry.Add(-quarter)
+			for time.Now().Before(start) {
 				mineAll(t)
-				time.Sleep(15 * time.Second)
+				time.Sleep(min(time.Until(start), 15*time.Second))
 			}
 		}
 		h, restoring := restoreFresh(t, c.h)
