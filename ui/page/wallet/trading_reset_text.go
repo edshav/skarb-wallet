@@ -8,6 +8,7 @@ import (
 
 	"github.com/monetarium/skarb-wallet/libwallet"
 	"github.com/monetarium/skarb-wallet/ui/values"
+	"github.com/monetarium/skarb-wallet/ui/values/localizable"
 )
 
 // tradingLine is a line of a refused delete, reset or switch: a blocker with
@@ -107,8 +108,16 @@ func tradingResetConfirmText(dust []libwallet.TradingCoin) string {
 	return strings.Join(lines, "\n")
 }
 
-// tradingAmount formats a BTC or LTC amount: 8 decimals each.
-func tradingAmount(c libwallet.TradingCoin) string {
-	s := strings.TrimRight(fmt.Sprintf("%d.%08d", c.Atoms/1e8, c.Atoms%1e8), "0")
-	return strings.TrimSuffix(s, ".") + " " + c.Symbol
+// tradingAmount formats a BTC or LTC amount.
+func tradingAmount(c libwallet.TradingCoin) string { return CoinAmount(c.Atoms, c.Symbol) }
+
+// CoinAmount shows atoms of a BTC or LTC amount, 8 decimals each, with its
+// symbol and no trailing zeros, and a decimal comma in Ukrainian.
+func CoinAmount(atoms uint64, symbol string) string {
+	s := strings.TrimRight(fmt.Sprintf("%d.%08d", atoms/1e8, atoms%1e8), "0")
+	s = strings.TrimSuffix(s, ".")
+	if values.UserLanguages[0] == localizable.UKRAINIAN {
+		s = strings.Replace(s, ".", ",", 1)
+	}
+	return s + " " + symbol
 }

@@ -80,6 +80,13 @@ func (t *Toast) notify(message string, success bool, d ...bool) {
 	t.timer = time.NewTimer(checkDelay(isLong))
 }
 
+// Message is the last message shown, and whether it reported success.
+func (t *Toast) Message() (string, bool) {
+	t.Lock()
+	defer t.Unlock()
+	return t.message, t.success
+}
+
 // Layout uses the provided dimensions and constraints to construct a toast UI
 // component.
 func (t *Toast) Layout(gtx layout.Context) layout.Dimensions {

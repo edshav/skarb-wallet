@@ -11,6 +11,7 @@ import (
 	"github.com/monetarium/skarb-wallet/libwallet"
 	"github.com/monetarium/skarb-wallet/libwallet/utils"
 	"github.com/monetarium/skarb-wallet/ui/values"
+	"github.com/monetarium/skarb-wallet/ui/values/localizable"
 )
 
 // TestTradingResetText checks the refusal of a reset names each blocker and
@@ -287,5 +288,15 @@ func TestUnopenedTradingWallet(t *testing.T) {
 	// Other refusals are not touched by the unopened wallet.
 	if got := text(tradingRefusalLines(libwallet.ErrTradingTurningOn, false, true, true, true)); got != values.String(values.StrTradingResetWait) {
 		t.Errorf("turning on, trading wallet not opened: %q", got)
+	}
+}
+
+// TestTradingAmountUK: the refusal's and the confirm's amounts take the
+// decimal comma in Ukrainian, as the BTC and LTC pages do.
+func TestTradingAmountUK(t *testing.T) {
+	defer values.SetUserLanguage(values.DefaultLanguage)
+	values.SetUserLanguage(localizable.UKRAINIAN)
+	if got := tradingAmount(libwallet.TradingCoin{Symbol: "BTC", Atoms: 2_500_000}); got != "0,025 BTC" {
+		t.Errorf("uk: %q, want \"0,025 BTC\"", got)
 	}
 }

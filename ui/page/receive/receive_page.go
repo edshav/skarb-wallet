@@ -1,7 +1,6 @@
 package receive
 
 import (
-	"bytes"
 	"fmt"
 	"image"
 	"io"
@@ -24,7 +23,6 @@ import (
 	"github.com/monetarium/skarb-wallet/ui/modal"
 	"github.com/monetarium/skarb-wallet/ui/page/components"
 	"github.com/monetarium/skarb-wallet/ui/values"
-	qrcode "github.com/yeqown/go-qrcode"
 	"golang.org/x/exp/shiny/materialdesign/icons"
 )
 
@@ -214,26 +212,12 @@ func (pg *Page) OnNavigatedTo() {
 }
 
 func (pg *Page) generateQRForAddress() {
-	qrCode, err := qrcode.New(pg.currentAddress, qrcode.WithLogoImage(pg.getSelectedWalletLogo()))
+	img, err := components.AddressQR(pg.currentAddress, pg.getSelectedWalletLogo())
 	if err != nil {
 		log.Error("Error generating address qrCode: " + err.Error())
 		return
 	}
-
-	var buff bytes.Buffer
-	err = qrCode.SaveTo(&buff)
-	if err != nil {
-		log.Error(err.Error())
-		return
-	}
-
-	imgdec, _, err := image.Decode(bytes.NewReader(buff.Bytes()))
-	if err != nil {
-		log.Error(err.Error())
-		return
-	}
-
-	pg.qrImage = &imgdec
+	pg.qrImage = &img
 }
 
 func (pg *Page) getSelectedWalletLogo() *cryptomaterial.Image {
