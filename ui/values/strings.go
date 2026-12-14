@@ -39,7 +39,8 @@ func init() {
 
 			kv := matches[0]
 			key := trimQuotes(kv[1])
-			value := trimQuotes(kv[2])
+			// The files are raw strings: a "\n" in them is two characters.
+			value := strings.ReplaceAll(trimQuotes(kv[2]), `\n`, "\n")
 
 			m[key] = value
 		}
