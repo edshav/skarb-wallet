@@ -137,8 +137,9 @@ func (mgr *AssetsManager) TradingCoinSendFee(symbol, address string, atoms uint6
 
 // TradingCoinSend sends atoms of the coin, the fee taken from them with
 // subtract set; core checks the startup passphrase, its app password. It
-// returns the transaction's ID. An amount the send would leave as dust is
-// refused first, by the fee estimate.
+// returns the transaction's ID. An amount too small to send is refused with
+// ErrTradingAmountTooSmall, by the fee estimate or, on a dex pin with its
+// subtract floor, by core's send.
 func (mgr *AssetsManager) TradingCoinSend(symbol, address string, atoms uint64, subtract bool, startupPass string) (string, error) {
 	c, id, err := mgr.coinCore(symbol)
 	if err != nil {
@@ -156,27 +157,45 @@ func (mgr *AssetsManager) TradingCoinSend(symbol, address string, atoms uint64, 
 	}
 	coin, err := c.Send([]byte(startupPass), id, atoms, address, subtract)
 	if err != nil {
-		return "", err
+		return "", coreRefusal(err)
 	}
 	return coin.TxID(), nil
 }
 
 // sendRefusal refuses a send from the fee estimate: its error, or, with the
-// fee taken from the amount, a fee as large as the amount. Core's BTC and LTC
-// wallets check neither with subtract: the recipient's amount wraps below
-// zero, and the wallet keeps the transaction, which no peer takes, unmined.
+// fee taken from the amount, a fee as large as the amount. Core's estimate
+// refuses that too, as dust, only because its dust check reads the wrapped
+// rest as signed; the check here does not rest on that. A send that wraps
+// keeps a transaction no peer takes, unmined.
 func sendRefusal(atoms, fee uint64, subtract bool, estErr error) error {
 	switch {
-	// shortcut: core's dust refusal is matched by its text, as it has no
-	// error value.
-	case estErr != nil && strings.Contains(estErr.Error(), "dust"):
-		return ErrTradingAmountTooSmall
 	case estErr != nil:
-		return estErr
+		return coreRefusal(estErr)
 	case subtract && fee >= atoms:
 		return ErrTradingAmountTooSmall
 	}
 	return nil
+}
+
+// coreRefusal reads core's refusal of an amount too small to send as
+// ErrTradingAmountTooSmall: the estimate's dust, or, on a dex pin with its
+// subtract floor, Send's dust or a fee that takes all of it.
+func coreRefusal(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	// A broadcast's error carries a peer's reject in its own words: never
+	// read as the amount, so a send a peer refused is not shown as one.
+	if strings.Contains(msg, "sendrawtx error") {
+		return err
+	}
+	// shortcut: matched by core's wording, as core has no error values for
+	// these; "is dust", not a bare "dust" a path in another error may hold.
+	if strings.Contains(msg, "is dust") || strings.Contains(msg, "leave nothing of") {
+		return ErrTradingAmountTooSmall
+	}
+	return err
 }
 
 // received: the kinds of transaction that bring coins in.

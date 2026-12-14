@@ -561,7 +561,7 @@ func (hp *HomePage) layoutSidebar(gtx layout.Context) layout.Dimensions {
 	gtx.Constraints.Max.X = gtx.Constraints.Min.X
 
 	overviewColor := hp.Theme.Color.GrayText1
-	if hp.selectedWalletID < 0 {
+	if overviewSelected(hp.selectedWalletID, hp.currentCoinPage() != nil) {
 		overviewColor = hp.Theme.Color.Primary
 	}
 

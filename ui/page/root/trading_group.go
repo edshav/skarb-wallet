@@ -109,6 +109,12 @@ func (hp *HomePage) currentCoinPage() *trading.CoinPage {
 	return p
 }
 
+// overviewSelected: Overview is the open page when no wallet is (walletID
+// -1) and no coin page is either, which also leaves walletID at -1.
+func overviewSelected(walletID int, coinOpen bool) bool {
+	return walletID < 0 && !coinOpen
+}
+
 // openCoin shows coin's page on tab.
 func (hp *HomePage) openCoin(coin, tab string) {
 	hp.selectedWalletID = -1

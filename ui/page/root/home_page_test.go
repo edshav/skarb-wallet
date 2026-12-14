@@ -52,6 +52,25 @@ func TestSyncOffAtStart(t *testing.T) {
 	}
 }
 
+// TestOverviewSelected: Overview is highlighted only while neither a wallet
+// nor a Trading coin page is open.
+func TestOverviewSelected(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		walletID int
+		coinOpen bool
+		want     bool
+	}{
+		{"Overview open", -1, false, true},
+		{"a wallet open", 3, false, false},
+		{"a coin page open", -1, true, false},
+	} {
+		if got := overviewSelected(c.walletID, c.coinOpen); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // TestTurnSyncOn: "Turn sync on" runs the sync switch and saves its outcome
 // as the wallet's auto-sync choice, as the switch's other callers do; a
 // running sync is not toggled off.

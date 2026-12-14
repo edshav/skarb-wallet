@@ -13,6 +13,7 @@ import (
 	"gioui.org/font"
 	"gioui.org/io/clipboard"
 	"gioui.org/layout"
+	"gioui.org/text"
 	"gioui.org/widget"
 
 	"github.com/monetarium/skarb-wallet/app"
@@ -564,6 +565,11 @@ func txRow(tx libwallet.CoinTx, symbol string) (kind, amount, when string) {
 // past the first, forward while a next page exists.
 func pagerArrows(page int, more bool) (prev, next bool) { return page > 1, more }
 
+// arrow pads a pager arrow, so its click area is more than the glyph.
+func arrow(l cryptomaterial.Label) layout.Widget {
+	return func(gtx C) D { return layout.UniformInset(values.MarginPadding8).Layout(gtx, l.Layout) }
+}
+
 // txKind is a transaction row's label.
 func txKind(tx libwallet.CoinTx) string {
 	if tx.Received {
@@ -654,7 +660,13 @@ func (pg *CoinPage) layoutTxs(gtx C, txs []libwallet.CoinTx, paged bool) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Flexed(1, pg.Theme.Body1(kind).Layout),
 					layout.Flexed(1, pg.Theme.Body1(amount).Layout),
-					layout.Rigid(pg.Theme.Body2(when).Layout),
+					// Flexed, as the others: a short status beside a date
+					// would move the amount column.
+					layout.Flexed(1, func(gtx C) D {
+						l := pg.Theme.Body2(when)
+						l.Alignment = text.End
+						return l.Layout(gtx)
+					}),
 				)
 			})
 		}))
@@ -671,7 +683,7 @@ func (pg *CoinPage) layoutTxs(gtx C, txs []libwallet.CoinTx, paged bool) D {
 						if !prev {
 							return D{}
 						}
-						return pg.prevPage.Layout(gtx, pg.Theme.Body1("‹").Layout)
+						return pg.prevPage.Layout(gtx, arrow(pg.Theme.Body1("‹")))
 					}),
 					layout.Rigid(layout.Spacer{Width: values.MarginPadding12}.Layout),
 					layout.Rigid(pg.Theme.Body1(strconv.Itoa(page)).Layout),
@@ -680,7 +692,7 @@ func (pg *CoinPage) layoutTxs(gtx C, txs []libwallet.CoinTx, paged bool) D {
 						if !next {
 							return D{}
 						}
-						return pg.nextPage.Layout(gtx, pg.Theme.Body1("›").Layout)
+						return pg.nextPage.Layout(gtx, arrow(pg.Theme.Body1("›")))
 					}),
 				)
 			})

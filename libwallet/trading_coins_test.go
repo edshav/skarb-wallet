@@ -136,6 +136,30 @@ func TestSendRefusal(t *testing.T) {
 	}
 }
 
+// TestCoreRefusal: core's refusals of an amount too small to send, from the
+// estimate or from Send (dust after the fee, or a fee that takes it all),
+// read as ErrTradingAmountTooSmall; any other error passes through.
+func TestCoreRefusal(t *testing.T) {
+	other := errors.New("insufficient funds")
+	dustPath := errors.New("open /Users/dustin/btc: permission denied")
+	peerReject := errors.New("sendrawtx error: unmatched backend error: rejected by 1.2.3.4:19335: output is dust, raw tx: 0100")
+	for _, c := range []struct {
+		err, want error
+	}{
+		{errors.New("output value is dust"), ErrTradingAmountTooSmall},
+		{errors.New("output value 300 is dust"), ErrTradingAmountTooSmall},
+		{errors.New("fees of 500 leave nothing of 400 to send"), ErrTradingAmountTooSmall},
+		{other, other},
+		{dustPath, dustPath},
+		{peerReject, peerReject},
+		{nil, nil},
+	} {
+		if got := coreRefusal(c.err); !errors.Is(got, c.want) || (c.want == nil) != (got == nil) {
+			t.Errorf("%v: %v, want %v", c.err, got, c.want)
+		}
+	}
+}
+
 // TestTradingCoinsRunning: with core running, the pages are the coins core
 // holds a wallet for: only BTC with no LTC wallet, as with a server listing
 // only VAR/BTC.
