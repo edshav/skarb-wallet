@@ -686,9 +686,17 @@ func TestLoginAtStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stopped := false // the first core: the restarted one's cleanup cancels after it
+	first := h.core
+	t.Cleanup(func() {
+		if !stopped {
+			cancelBooked(t, first, o.ID)
+		}
+	})
 	if err := mgr.ChangeStartupPassphrase(hStartup, newStartup, sharedW.PassphraseTypePass); err != nil {
 		t.Fatal(err)
 	}
+	stopped = true
 	mgr.Shutdown()
 
 	// The restart.
@@ -1460,7 +1468,15 @@ func (r *swapRig) mined(what string, timeout time.Duration, done func() bool) {
 // makes the match.
 func (r *swapRig) trade(skarbSells bool, between func()) dex.Bytes {
 	r.t.Helper()
-	id := r.order(r.h.core, hStartup, skarbSells)
+	c := r.h.core
+	id := r.order(c, hStartup, skarbSells)
+	// A run failing before the match leaves no order for the next test's
+	// counterparty to match against first.
+	r.t.Cleanup(func() {
+		if r.t.Failed() {
+			cancelBooked(r.t, c, id)
+		}
+	})
 	waitFor(r.t, "Skarb's order booked", time.Minute, func() bool {
 		ord, err := r.h.core.Order(id)
 		return err == nil && ord.Status == order.OrderStatusBooked
@@ -1946,14 +1962,13 @@ func tradingOffWithOrder(t *testing.T) (*AssetsManager, time.Time, func(what str
 	restarted := false
 	t.Cleanup(func() {
 		if !restarted {
-			h.core.Cancel(o.ID)
+			cancelBooked(t, h.core, o.ID)
 		}
 	})
 	waitFor(t, "the order booked", time.Minute, func() bool {
 		ord, err := h.core.Order(o.ID)
 		return err == nil && ord.Status == order.OrderStatusBooked
 	})
-	restarted = true
 	t.Cleanup(func() {
 		// The shared book: a failed run leaves the order booked until the
 		// server's minute for the account to log in ends. Runs after the
@@ -1965,6 +1980,7 @@ func tradingOffWithOrder(t *testing.T) (*AssetsManager, time.Time, func(what str
 	if err := h.mgr.tradingOffForBadWallet(h.w.GetWalletID()); err != nil {
 		t.Fatal(err)
 	}
+	restarted = true
 	shutdown(h.mgr)
 	disconnected := time.Now()
 	dir := filepath.Dir(h.mgr.params.RootDir) // RootDir is under the network's folder
@@ -2118,6 +2134,7 @@ func TestResetBrokenWalletOrder(t *testing.T) {
 	h.settle(t)
 	// Two orders on BTC, so the coin is named once for both.
 	var ids []dex.Bytes
+	stopped := false // the first core: the restarted one's cleanup cancels after it
 	for _, rate := range []uint64{1_000_000, 1_100_000} {
 		o, err := h.core.Trade([]byte(hStartup), &core.TradeForm{
 			Host: vardexHosts[utils.Simulation], IsLimit: true, Sell: true, Base: mon.BipID, Quote: btc.BipID, Qty: 1e8, Rate: rate,
@@ -2125,6 +2142,12 @@ func TestResetBrokenWalletOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		first := h.core
+		t.Cleanup(func() {
+			if !stopped {
+				cancelBooked(t, first, o.ID)
+			}
+		})
 		// Booked before the shutdown: an order still in its epoch is revoked
 		// when the server gets no preimage for it.
 		waitFor(t, "the order booked", time.Minute, func() bool {
@@ -2133,6 +2156,7 @@ func TestResetBrokenWalletOrder(t *testing.T) {
 		})
 		ids = append(ids, o.ID)
 	}
+	stopped = true
 	shutdown(h.mgr)
 	walletDBs, _ := filepath.Glob(filepath.Join(h.mgr.dexDir(), "assetdb", "btc", "*", "wallet.db"))
 	if len(walletDBs) != 1 {

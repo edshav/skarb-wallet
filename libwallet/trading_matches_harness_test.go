@@ -25,6 +25,11 @@ func TestActiveMatchesSwap(t *testing.T) {
 	r := newSwapRig(t)
 	// The counterparty books first, so Skarb takes and swaps second.
 	cpID := r.order(r.cp, "counterparty pass", false)
+	t.Cleanup(func() {
+		if t.Failed() {
+			cancelBooked(t, r.cp, cpID)
+		}
+	})
 	waitFor(t, "the counterparty's order booked", time.Minute, func() bool {
 		ord, err := r.cp.Order(cpID)
 		return err == nil && ord.Status == order.OrderStatusBooked
