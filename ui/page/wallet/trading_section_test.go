@@ -249,9 +249,10 @@ func TestResetStartupCheck(t *testing.T) {
 	if field != values.String(values.StrTradingStartupInvalid) || err != nil || checked {
 		t.Errorf("wrong password: field %q, err %v, checked %v; want the startup field's error and no check", field, err, checked)
 	}
-	_, field, _ = checkResetStartup("x", func(string) error { return errors.New("db closed") }, check)
-	if field != values.TranslateErr("db closed") || checked {
-		t.Errorf("verify failing otherwise: field %q, checked %v", field, checked)
+	// Not the field's: the dialog shows it above the fields.
+	_, field, err = checkResetStartup("x", func(string) error { return errors.New("db closed") }, check)
+	if field != "" || err == nil || err.Error() != values.TranslateErr("db closed") || checked {
+		t.Errorf("verify failing otherwise: field %q, err %v, checked %v; want the error, not the field's", field, err, checked)
 	}
 	gotDust, field, err := checkResetStartup("x", right, check)
 	if field != "" || !errors.Is(err, libwallet.ErrTradingNotRunning) || !checked {

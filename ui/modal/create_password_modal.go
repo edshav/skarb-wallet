@@ -43,6 +43,7 @@ type CreatePasswordModal struct {
 	dialogTitle string
 	errMu       sync.Mutex
 	serverError string
+	passwordErr string // the password field's own error, set by SetPasswordError
 	description string
 
 	parent app.Page
@@ -188,6 +189,14 @@ func (cm *CreatePasswordModal) SetError(err string) {
 	cm.errMu.Unlock()
 }
 
+// SetPasswordError shows err under the password field; an edit clears it.
+// Safe from any goroutine, as SetError.
+func (cm *CreatePasswordModal) SetPasswordError(err string) {
+	cm.errMu.Lock()
+	cm.passwordErr = err
+	cm.errMu.Unlock()
+}
+
 func (cm *CreatePasswordModal) SetPasswordTitleVisibility(show bool) {
 	cm.passwordEditor.IsTitleLabel = show
 }
@@ -234,6 +243,7 @@ func (cm *CreatePasswordModal) Handle(gtx C) {
 		// reset all modal errors when any editor is modified
 		cm.errMu.Lock()
 		cm.serverError = ""
+		cm.passwordErr = ""
 		cm.errMu.Unlock()
 		cm.walletName.SetError("")
 		cm.passwordEditor.SetError("")
@@ -267,6 +277,11 @@ func (cm *CreatePasswordModal) Handle(gtx C) {
 				return
 			}
 		}
+		// A new submit's answer replaces the last one's errors.
+		cm.errMu.Lock()
+		cm.serverError, cm.passwordErr = "", ""
+		cm.errMu.Unlock()
+		cm.passwordEditor.SetError("")
 		cm.setLoading(true)
 		go func() {
 			if cm.positiveButtonClicked(cm.walletName.Editor.Text(), cm.passwordEditor.Editor.Text(), cm) {
@@ -450,8 +465,11 @@ func (cm *CreatePasswordModal) LayoutComponents() []layout.Widget {
 	}
 
 	cm.errMu.Lock()
-	serverError := cm.serverError
+	serverError, passwordErr := cm.serverError, cm.passwordErr
 	cm.errMu.Unlock()
+	if passwordErr != "" {
+		cm.passwordEditor.SetError(passwordErr)
+	}
 	if serverError != "" {
 		// set wallet name editor error if wallet name already exist
 		if serverError == libutils.ErrExist && cm.walletNameEnabled {
