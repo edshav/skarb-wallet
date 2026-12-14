@@ -70,13 +70,13 @@ func TestTradingFlow(t *testing.T) {
 }
 
 // TestTurnOnProgress checks the turn-on's progress rows: the login, then a
-// row per wallet core syncs, each with its state. No restoring row: nothing
-// reports that stage until step 7.
+// row per wallet core syncs, each with its state, then the restore.
 func TestTurnOnProgress(t *testing.T) {
 	login := values.String(values.StrLoggingInToVARDEX)
 	done := values.String(values.StrDone)
 	btc, ltc := values.StringF(values.StrTradingCoinWallet, "BTC"), values.StringF(values.StrTradingCoinWallet, "LTC")
 	syncs := []libwallet.WalletSync{{Symbol: "BTC", Progress: 0.456}, {Symbol: "LTC", Progress: 1, Synced: true}}
+	synced := []libwallet.WalletSync{{Symbol: "BTC", Progress: 1, Synced: true}, {Symbol: "LTC", Progress: 1, Synced: true}}
 	for _, c := range []struct {
 		name  string
 		stage string
@@ -88,6 +88,8 @@ func TestTurnOnProgress(t *testing.T) {
 		{"login, server", libwallet.TradingStageServer, nil, []progressRow{{login, ""}}},
 		{"sync", libwallet.TradingStageSync, syncs, []progressRow{{login, done},
 			{btc, values.StringF(values.StrTradingSyncing, 45)}, {ltc, done}}},
+		{"restoring", libwallet.TradingStageRestoring, synced, []progressRow{{login, done},
+			{btc, done}, {ltc, done}, {values.String(values.StrRestoringVARDEXAccount), ""}}},
 	} {
 		if got := turnOnRows(c.stage, c.syncs); fmt.Sprint(got) != fmt.Sprint(c.want) {
 			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)

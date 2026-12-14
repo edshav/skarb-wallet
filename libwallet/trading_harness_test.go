@@ -128,7 +128,12 @@ func newHarnessManager(t *testing.T) *AssetsManager {
 func newTradingHarness(t *testing.T) *tradingHarness {
 	t.Helper()
 	mgr := newHarnessManager(t)
-	w := newSyncedWallet(t, mgr, "w")
+	return turnOnHarness(t, mgr, newSyncedWallet(t, mgr, "w"))
+}
+
+// turnOnHarness turns trading on in mgr with w.
+func turnOnHarness(t *testing.T, mgr *AssetsManager, w *dcr.Asset) *tradingHarness {
+	t.Helper()
 	var stagesMu sync.Mutex
 	var stages []string
 	err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup, func(p TradingProgress) {
@@ -1403,10 +1408,15 @@ type swapRig struct {
 // newSwapRig gives Skarb a bond, two VAR coins and BTC, and starts the
 // counterparty. Needs the client built with the dcrdex harness's lock times.
 func newSwapRig(t *testing.T) *swapRig {
+	return swapRigOn(t, newTradingHarness(t))
+}
+
+// swapRigOn is newSwapRig on h.
+func swapRigOn(t *testing.T, h *tradingHarness) *swapRig {
+	t.Helper()
 	if dex.LockTimeMaker(dex.Simnet) != 2*time.Minute || dex.LockTimeTaker(dex.Simnet) != time.Minute {
 		t.Fatal("build with the dcrdex harness's lock times: go test -tags harness -ldflags \"-X 'decred.org/dcrdex/dex.testLockTimeTaker=1m' -X 'decred.org/dcrdex/dex.testLockTimeMaker=2m'\"")
 	}
-	h := newTradingHarness(t)
 	h.postBond(t)
 	h.fund(t, 3, 0)
 	h.fund(t, 3, 0) // two coins: orders lock or split one, sends take the other
