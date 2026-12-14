@@ -143,6 +143,9 @@ func TestCoreRefusal(t *testing.T) {
 	other := errors.New("insufficient funds")
 	dustPath := errors.New("open /Users/dustin/btc: permission denied")
 	peerReject := errors.New("sendrawtx error: unmatched backend error: rejected by 1.2.3.4:19335: output is dust, raw tx: 0100")
+	peerFunds := errors.New("sendrawtx error: rejected by 1.2.3.4:19335: not enough to cover requested funds, raw tx: 0100")
+	feeFloor := errors.New("not enough funds to cover minimum fee rate. 0.00000100 < 0.00000200, raw tx: 0100")
+	utxoErr := errors.New("error funding transaction: error getting spendable utxos: connection refused")
 	for _, c := range []struct {
 		err, want error
 	}{
@@ -152,6 +155,11 @@ func TestCoreRefusal(t *testing.T) {
 		{other, other},
 		{dustPath, dustPath},
 		{peerReject, peerReject},
+		{errors.New("not enough to cover requested funds. 1000 available in 1 UTXOs"), ErrTradingInsufficientFunds},
+		{fmt.Errorf("error funding transaction: %w", asset.ErrInsufficientBalance), ErrTradingInsufficientFunds},
+		{peerFunds, peerFunds},
+		{feeFloor, feeFloor},
+		{utxoErr, utxoErr},
 		{nil, nil},
 	} {
 		if got := coreRefusal(c.err); !errors.Is(got, c.want) || (c.want == nil) != (got == nil) {

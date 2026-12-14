@@ -375,12 +375,14 @@ func (pg *CoinPage) handleSend(gtx C) {
 }
 
 // setFieldErr puts err under the form field it names: the amount, for one the
-// send would leave as dust, or the address, for one the wallet does not
-// take; false for any other. pg.mu is held.
+// send would leave as dust or the funds do not cover, or the address, for one
+// the wallet does not take; false for any other. pg.mu is held.
 func (pg *CoinPage) setFieldErr(err error) bool {
 	switch {
 	case errors.Is(err, libwallet.ErrTradingAmountTooSmall):
 		pg.amountErr = values.String(values.StrInvalidAmount)
+	case errors.Is(err, libwallet.ErrTradingInsufficientFunds):
+		pg.amountErr = values.String(values.StrInsufficientFund)
 	case err != nil && err.Error() == utils.ErrInvalidAddress:
 		pg.addrErr = values.String(values.StrInvalidAddress)
 	default:

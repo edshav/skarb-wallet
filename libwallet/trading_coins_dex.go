@@ -122,7 +122,8 @@ func (mgr *AssetsManager) TradingCoinNextAddress(symbol string) (string, error) 
 
 // TradingCoinSendFee estimates a send's fee, in atoms; valid is false for an
 // address the wallet does not take. ErrTradingAmountTooSmall refuses an
-// amount TradingCoinSend refuses.
+// amount TradingCoinSend refuses, and ErrTradingInsufficientFunds one the
+// funds do not cover.
 func (mgr *AssetsManager) TradingCoinSendFee(symbol, address string, atoms uint64, subtract bool) (fee uint64, valid bool, err error) {
 	c, id, err := mgr.coinCore(symbol)
 	if err != nil {
@@ -139,7 +140,8 @@ func (mgr *AssetsManager) TradingCoinSendFee(symbol, address string, atoms uint6
 // subtract set; core checks the startup passphrase, its app password. It
 // returns the transaction's ID. An amount too small to send is refused with
 // ErrTradingAmountTooSmall, by the fee estimate or, on a dex pin with its
-// subtract floor, by core's send.
+// subtract floor, by core's send; one the funds do not cover, bond reserves
+// kept, with ErrTradingInsufficientFunds.
 func (mgr *AssetsManager) TradingCoinSend(symbol, address string, atoms uint64, subtract bool, startupPass string) (string, error) {
 	c, id, err := mgr.coinCore(symbol)
 	if err != nil {
@@ -179,7 +181,8 @@ func sendRefusal(atoms, fee uint64, subtract bool, estErr error) error {
 
 // coreRefusal reads core's refusal of an amount too small to send as
 // ErrTradingAmountTooSmall: the estimate's dust, or, on a dex pin with its
-// subtract floor, Send's dust or a fee that takes all of it.
+// subtract floor, Send's dust or a fee that takes all of it; and its refusal
+// for funds, from the estimate or from Send, as ErrTradingInsufficientFunds.
 func coreRefusal(err error) error {
 	if err == nil {
 		return nil
@@ -194,6 +197,12 @@ func coreRefusal(err error) error {
 	// these; "is dust", not a bare "dust" a path in another error may hold.
 	if strings.Contains(msg, "is dust") || strings.Contains(msg, "leave nothing of") {
 		return ErrTradingAmountTooSmall
+	}
+	// Funds short: the coin selection's own words, or Send's refusal to spend
+	// its bond reserves, which the estimate does not keep. Not Send's whole
+	// "error funding transaction", which also wraps a wallet failure.
+	if errors.Is(err, asset.ErrInsufficientBalance) || strings.Contains(msg, "not enough to cover requested funds") {
+		return ErrTradingInsufficientFunds
 	}
 	return err
 }

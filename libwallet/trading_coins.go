@@ -3,11 +3,17 @@ package libwallet
 import (
 	"errors"
 	"time"
+
+	"github.com/monetarium/skarb-wallet/libwallet/utils"
 )
 
 // ErrTradingAmountTooSmall refuses a BTC or LTC send whose recipient would
 // get dust, or nothing once the fee is taken from the amount.
 var ErrTradingAmountTooSmall = errors.New("trading_amount_too_small")
+
+// ErrTradingInsufficientFunds refuses a BTC or LTC send the wallet's funds do
+// not cover; the UI reads its text as its "Insufficient funds".
+var ErrTradingInsufficientFunds = errors.New(utils.ErrInsufficientBalance)
 
 // CoinWallet is one of core's BTC or LTC wallets, as its pages show it.
 // Amounts are in atoms.

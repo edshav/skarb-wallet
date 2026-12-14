@@ -453,27 +453,52 @@ func TestCoinPageErrors(t *testing.T) {
 	}
 
 	f.mu.Lock()
+	f.fee = func(uint64) (uint64, bool, error) { return 0, false, libwallet.ErrTradingInsufficientFunds }
+	f.mu.Unlock()
+	pg.amount.Editor.SetText("2")
+	frame(pg)
+	waitFor(t, "estimate short of funds: no error under the amount", func() bool { frame(pg); return pg.amount.HasError() })
+
+	f.mu.Lock()
 	f.fee = nil
 	f.mu.Unlock()
 	for _, c := range []struct {
-		name       string
-		err        error
-		addr, line bool
+		name               string
+		err                error
+		addr, amount, line bool
 	}{
-		{"send of a bad address", errors.New(utils.ErrInvalidAddress), true, false},
-		{"send failing", errors.New("insufficient funds"), false, true},
+		{"send of a bad address", errors.New(utils.ErrInvalidAddress), true, false, false},
+		{"send short of funds", libwallet.ErrTradingInsufficientFunds, false, true, false},
+		{"send failing", errors.New("insufficient funds"), false, false, true},
 	} {
 		f.mu.Lock()
 		f.sendErr = c.err
 		f.mu.Unlock()
 		pg.address.SetError("")
+		pg.amount.SetError("")
 		fillSend(pg, "pass")
 		settle(t, pg)
 		pg.mu.Lock()
 		line := pg.sendErr != ""
 		pg.mu.Unlock()
-		if pg.address.HasError() != c.addr || line != c.line {
-			t.Errorf("%s: under the address %v, error line %v; want %v, %v", c.name, pg.address.HasError(), line, c.addr, c.line)
+		if pg.address.HasError() != c.addr || pg.amount.HasError() != c.amount || line != c.line {
+			t.Errorf("%s: under the address %v, under the amount %v, error line %v; want %v, %v, %v", c.name, pg.address.HasError(), pg.amount.HasError(), line, c.addr, c.amount, c.line)
+		}
+	}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{libwallet.ErrTradingAmountTooSmall, values.String(values.StrInvalidAmount)},
+		{libwallet.ErrTradingInsufficientFunds, values.String(values.StrInsufficientFund)},
+	} {
+		pg.mu.Lock()
+		pg.amountErr = ""
+		pg.setFieldErr(c.err)
+		got := pg.amountErr
+		pg.mu.Unlock()
+		if got != c.want {
+			t.Errorf("%v: under the amount %q, want %q", c.err, got, c.want)
 		}
 	}
 }
@@ -568,6 +593,9 @@ func TestCoinPageLines(t *testing.T) {
 	err := errors.New(utils.ErrInvalidPassphrase)
 	if got := errLine(err); got != values.String(values.StrInvalidPassphrase) {
 		t.Errorf("error line %q, want the translated %q", got, values.String(values.StrInvalidPassphrase))
+	}
+	if got := errLine(libwallet.ErrTradingInsufficientFunds); got != values.String(values.StrInsufficientFund) {
+		t.Errorf("funds short: error line %q, want %q", got, values.String(values.StrInsufficientFund))
 	}
 	f := &fakeCoins{running: true, nextErr: err}
 	pg := testPage(t, f, values.StrReceive)
