@@ -210,6 +210,11 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 		if closed {
 			return errors.New("shut down during the wait for a kept core's cancel")
 		}
+		// The wait is over: core's start and the config read below come
+		// before the login reports its own stages.
+		if progress != nil {
+			progress(TradingProgress{Stage: TradingStageLogin})
+		}
 	}
 	mgr.stopCore(false)
 	// Before core starts: its start opens the VAR wallet it already holds.

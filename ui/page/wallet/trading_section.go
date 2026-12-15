@@ -126,8 +126,13 @@ type progressRow struct {
 // turnOnRows is the turn-on's progress at stage, syncs the wallets' last
 // reported sync: the login and a row per wallet synced. libwallet sends the
 // sync stage with step 7, which also brings the restoring row; until then
-// only the login row shows, with no Done.
+// only the login row shows, with no Done. The wait for an order's cancel
+// shows alone: it runs before core's login, or in the cleanup of a turn-on
+// that failed after its login.
 func turnOnRows(stage string, syncs []libwallet.WalletSync) []progressRow {
+	if stage == libwallet.TradingStageCancel {
+		return []progressRow{{label: values.String(values.StrCancellingOpenOrder)}}
+	}
 	done := values.String(values.StrDone)
 	login := progressRow{label: values.String(values.StrLoggingInToVARDEX)}
 	if stage == libwallet.TradingStageSync {

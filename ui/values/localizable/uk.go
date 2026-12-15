@@ -1001,5 +1001,6 @@ const UK = `
 "tradingSyncing" = "Синхронізація %d%%"
 "tradingWaiting" = "В очікуванні"
 "restoringVARDEXAccount" = "Відновлення акаунта VARDEX"
+"cancellingOpenOrder" = "Скасування відкритого ордера"
 "tradingRestoreWallet" = "Відновіть із сід-фрази гаманець, з яким було ввімкнено торгівлю, а потім увімкніть торгівлю."
 `

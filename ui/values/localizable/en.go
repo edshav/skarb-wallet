@@ -1173,5 +1173,6 @@ const EN = `
 "tradingSyncing" = "Syncing %d%%"
 "tradingWaiting" = "Waiting"
 "restoringVARDEXAccount" = "Restoring VARDEX account"
+"cancellingOpenOrder" = "Cancelling the open order"
 "tradingRestoreWallet" = "Restore the wallet trading was turned on with from its seed, then turn trading on."
 `
