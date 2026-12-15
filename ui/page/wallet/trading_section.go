@@ -382,7 +382,7 @@ func (pg *SettingsPage) tradingResetFlow(title string, done func()) {
 		SetPositiveButtonCallback(func(_, startup string, pm *modal.CreatePasswordModal) bool {
 			dust, field, err := checkResetStartup(startup, pg.AssetsManager.VerifyStartupPassphrase, pg.AssetsManager.CheckTradingReset)
 			if field != "" {
-				pm.SetError(field)
+				pm.SetPasswordError(field)
 				return false
 			}
 			if listedRefusal(err) {
@@ -579,8 +579,10 @@ type turnOnErr struct{ spending, startup, other string }
 // which refuses some states (trading not running, a turn-on running) before
 // core's login reads the password: a wrong one stays under the field.
 func checkResetStartup(startup string, verify func(string) error, check func(string) ([]libwallet.TradingCoin, error)) (dust []libwallet.TradingCoin, field string, err error) {
-	if e := checkTurnOnPasses("", startup, func(string) error { return nil }, verify); e != (turnOnErr{}) {
-		return nil, e.startup + e.other, nil
+	if e := checkTurnOnPasses("", startup, func(string) error { return nil }, verify); e.startup != "" {
+		return nil, e.startup, nil
+	} else if e.other != "" {
+		return nil, "", errors.New(e.other)
 	}
 	dust, err = check(startup)
 	return dust, "", err
