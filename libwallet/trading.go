@@ -722,9 +722,8 @@ func (mgr *AssetsManager) stopCore(final bool) {
 }
 
 // coreDone is the running DEX client's done channel, closed when it stops:
-// Shutdown stops it, and so may a step without the turn-on lock, such as a
-// startup passphrase change's undo; a wait for a core gone is over either way.
-// With none running it is the last one's, already closed.
+// Shutdown stops it without the turn-on lock, and a wait for a core gone is
+// over. With none running it is the last one's, already closed.
 func (mgr *AssetsManager) coreDone() <-chan struct{} {
 	mgr.dex.mu.Lock()
 	defer mgr.dex.mu.Unlock()
