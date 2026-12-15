@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"image/color"
 	"strings"
+	"sync"
+	"time"
 
 	"gioui.org/font"
 	"gioui.org/layout"
@@ -75,6 +77,13 @@ type HomePage struct {
 	// tradingWalletID is the trading wallet, -1 with trading off; read each
 	// frame, as the wallet list is.
 	tradingWalletID int
+	// coinClicks are the Trading group's coin rows and tabs, by coin/tab.
+	coinClicks map[string]*cryptomaterial.Clickable
+	// The Trading group's coins, read off the frame by tradingCoins.
+	coinsMu      sync.Mutex
+	coins        []string
+	coinsRead    time.Time
+	coinsReading bool
 }
 
 type walletEntry struct {
@@ -415,6 +424,7 @@ func (hp *HomePage) HandleUserInteractions(gtx layout.Context) {
 			}
 		}
 	}
+	hp.handleTradingClicks(gtx)
 	if cur := hp.CurrentPage(); cur != nil {
 		cur.HandleUserInteractions(gtx)
 	}
@@ -551,7 +561,7 @@ func (hp *HomePage) layoutSidebar(gtx layout.Context) layout.Dimensions {
 	gtx.Constraints.Max.X = gtx.Constraints.Min.X
 
 	overviewColor := hp.Theme.Color.GrayText1
-	if hp.selectedWalletID < 0 {
+	if overviewSelected(hp.selectedWalletID, hp.currentCoinPage() != nil) {
 		overviewColor = hp.Theme.Color.Primary
 	}
 

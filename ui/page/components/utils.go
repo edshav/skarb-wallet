@@ -1,10 +1,12 @@
 package components
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"image"
 	"image/color"
 	"strings"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/monetarium/skarb-wallet/ui/load"
 	"github.com/monetarium/skarb-wallet/ui/values"
 	"github.com/tyler-smith/go-bip39"
+	qrcode "github.com/yeqown/go-qrcode"
 )
 
 const (
@@ -167,4 +170,22 @@ func GetWordSeedType(val string) sharedW.WordSeedType {
 	default:
 		return 0
 	}
+}
+
+// AddressQR is addr's QR code, with logo in its middle when not nil.
+func AddressQR(addr string, logo *cryptomaterial.Image) (image.Image, error) {
+	var opts []qrcode.ImageOption
+	if logo != nil {
+		opts = append(opts, qrcode.WithLogoImage(logo))
+	}
+	q, err := qrcode.New(addr, opts...)
+	if err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	if err := q.SaveTo(&b); err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(&b)
+	return img, err
 }

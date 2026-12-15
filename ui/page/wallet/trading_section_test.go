@@ -277,4 +277,12 @@ func TestRemovableUnopened(t *testing.T) {
 			t.Errorf("wallet %d: removable %v, want %v", id, got, want)
 		}
 	}
+	// The Trading pages offer the same removal.
+	bad[1].Name = "trading"
+	for id, want := range map[int]bool{1: true, 2: true, 3: false, 4: false} {
+		got, name, ok := unopenedTrading(bad, id)
+		if ok != want || (ok && (got != id || name != bad[id].Name)) || (!ok && got != -1) {
+			t.Errorf("wallet %d on a Trading page: %d %q %v, want removable %v", id, got, name, ok, want)
+		}
+	}
 }
