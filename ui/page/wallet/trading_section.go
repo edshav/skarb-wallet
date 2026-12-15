@@ -125,8 +125,13 @@ type progressRow struct {
 
 // turnOnRows is the turn-on's progress at stage, syncs the wallets' last
 // reported sync: the login, a row per wallet synced, then the VARDEX
-// account's restore once it runs.
+// account's restore once it runs. The wait for an order's cancel shows
+// alone: it runs before core's login, or in the cleanup of a turn-on that
+// failed after its login.
 func turnOnRows(stage string, syncs []libwallet.WalletSync) []progressRow {
+	if stage == libwallet.TradingStageCancel {
+		return []progressRow{{label: values.String(values.StrCancellingOpenOrder)}}
+	}
 	done := values.String(values.StrDone)
 	login := progressRow{label: values.String(values.StrLoggingInToVARDEX)}
 	restoring := stage == libwallet.TradingStageRestoring
@@ -385,7 +390,7 @@ func (pg *SettingsPage) tradingResetFlow(title string, done func()) {
 		SetPositiveButtonCallback(func(_, startup string, pm *modal.CreatePasswordModal) bool {
 			dust, field, err := checkResetStartup(startup, pg.AssetsManager.VerifyStartupPassphrase, pg.AssetsManager.CheckTradingReset)
 			if field != "" {
-				pm.SetError(field)
+				pm.SetPasswordError(field)
 				return false
 			}
 			if listedRefusal(err) {
@@ -536,7 +541,7 @@ func (pg *SettingsPage) showTradingRefusal(title string, err error) {
 		refusal.SetNegativeButtonText(values.String(values.StrClose)).
 			SetPositiveButtonText(values.String(values.StrRemoveWallet)).
 			SetPositiveButtonCallback(func(_ bool, _ *modal.InfoModal) bool {
-				pg.ParentWindow().ShowModal(pg.removeUnopenedTradingWallet(tradingID, bad[tradingID].Name))
+				pg.ParentWindow().ShowModal(RemoveUnopenedTradingWallet(pg.Load, pg.ParentWindow(), tradingID, bad[tradingID].Name))
 				return true
 			})
 	}
@@ -554,24 +559,38 @@ func removeIfNamed(typed, name string, remove func() error) (errText string, rem
 	return "", true
 }
 
-// removeUnopenedTradingWallet asks for the trading wallet that did not open
+// RemoveUnopenedTradingWallet asks for the trading wallet that did not open
 // as any wallet's delete does, by its name typed, then deletes it: trading goes
 // off, its data kept for the reset.
-func (pg *SettingsPage) removeUnopenedTradingWallet(walletID int, name string) *modal.TextInputModal {
-	return modal.NewTextInputModal(pg.Load).
+func RemoveUnopenedTradingWallet(l *load.Load, win app.WindowNavigator, walletID int, name string) *modal.TextInputModal {
+	return modal.NewTextInputModal(l).
 		Hint(values.String(values.StrWalletName)).
 		SetTextWithTemplate(modal.RemoveWalletInfoTemplate, name).
-		PositiveButtonStyle(pg.Load.Theme.Color.Surface, pg.Load.Theme.Color.Danger).
+		PositiveButtonStyle(l.Theme.Color.Surface, l.Theme.Color.Danger).
 		SetPositiveButtonCallback(func(typed string, m *modal.TextInputModal) bool {
-			errText, removed := removeIfNamed(typed, name, func() error { return pg.AssetsManager.DeleteBadWallet(walletID) })
+			errText, removed := removeIfNamed(typed, name, func() error { return l.AssetsManager.DeleteBadWallet(walletID) })
 			if !removed {
 				m.SetError(errText)
 				return false
 			}
-			pg.ParentWindow().ShowModal(modal.NewSuccessModal(pg.Load, values.String(values.StrWalletRemoved), modal.DefaultClickFunc()))
-			pg.ParentWindow().Reload()
+			win.ShowModal(modal.NewSuccessModal(l, values.String(values.StrWalletRemoved), modal.DefaultClickFunc()))
+			win.Reload()
 			return true
 		})
+}
+
+// UnopenedTradingWallet is the trading wallet when it did not open and the
+// refusal's removal takes it: its ID and name.
+func UnopenedTradingWallet(mgr *libwallet.AssetsManager) (id int, name string, ok bool) {
+	return unopenedTrading(mgr.DCRBadWallets(), mgr.TradingWalletID())
+}
+
+// unopenedTrading is UnopenedTradingWallet over the wallets that did not open.
+func unopenedTrading(bad map[int]*sharedW.Wallet, id int) (int, string, bool) {
+	if !removableUnopened(bad, id) {
+		return -1, "", false
+	}
+	return id, bad[id].Name, true
 }
 
 // turnOnErr is what the turn-on dialog shows: under the spending field, under
@@ -582,8 +601,10 @@ type turnOnErr struct{ spending, startup, other string }
 // which refuses some states (trading not running, a turn-on running) before
 // core's login reads the password: a wrong one stays under the field.
 func checkResetStartup(startup string, verify func(string) error, check func(string) ([]libwallet.TradingCoin, error)) (dust []libwallet.TradingCoin, field string, err error) {
-	if e := checkTurnOnPasses("", startup, func(string) error { return nil }, verify); e != (turnOnErr{}) {
-		return nil, e.startup + e.other, nil
+	if e := checkTurnOnPasses("", startup, func(string) error { return nil }, verify); e.startup != "" {
+		return nil, e.startup, nil
+	} else if e.other != "" {
+		return nil, "", errors.New(e.other)
 	}
 	dust, err = check(startup)
 	return dust, "", err

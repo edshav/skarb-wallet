@@ -229,6 +229,11 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 		if closed {
 			return errors.New("shut down during the wait for a kept core's cancel")
 		}
+		// The wait is over: core's start and the config read below come
+		// before the login reports its own stages.
+		if progress != nil {
+			progress(TradingProgress{Stage: TradingStageLogin})
+		}
 	}
 	mgr.stopCore(false)
 	// Before core starts: its start opens the VAR wallet it already holds.
@@ -979,9 +984,8 @@ func (mgr *AssetsManager) stopCore(final bool) {
 }
 
 // coreDone is the running DEX client's done channel, closed when it stops:
-// Shutdown stops it, and so may a step without the turn-on lock, such as a
-// startup passphrase change's undo; a wait for a core gone is over either way.
-// With none running it is the last one's, already closed.
+// Shutdown stops it without the turn-on lock, and a wait for a core gone is
+// over. With none running it is the last one's, already closed.
 func (mgr *AssetsManager) coreDone() <-chan struct{} {
 	mgr.dex.mu.Lock()
 	defer mgr.dex.mu.Unlock()

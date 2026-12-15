@@ -163,3 +163,21 @@ func TestTradingStringsLocalized(t *testing.T) {
 		}
 	}
 }
+
+// TestNewlineEscapes checks a "\n" in a locale file reaches the screen as a
+// line break, not as a backslash and an n (the wipe confirm showed "\n\n").
+func TestNewlineEscapes(t *testing.T) {
+	for lang, m := range languageStrings {
+		for key, value := range m {
+			if strings.Contains(value, `\n`) {
+				t.Errorf("%s %s: literal \\n in %q", lang, key, value)
+			}
+		}
+	}
+	if !strings.Contains(languageStrings[localizable.ENGLISH][StrWipeNetworkStateBody], "\n\n") {
+		t.Error("the wipe confirm's two paragraphs are not split by a blank line")
+	}
+	if n := strings.Count(languageStrings[localizable.ENGLISH][StrTicketVoted], "\n"); n != 1 {
+		t.Errorf("ticketVoted: %d line breaks, want 1", n)
+	}
+}

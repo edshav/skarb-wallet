@@ -70,7 +70,8 @@ func TestTradingFlow(t *testing.T) {
 }
 
 // TestTurnOnProgress checks the turn-on's progress rows: the login, then a
-// row per wallet core syncs, each with its state, then the restore.
+// row per wallet core syncs, each with its state, then the restore; the
+// cancel wait shows alone, whatever syncs were reported.
 func TestTurnOnProgress(t *testing.T) {
 	login := values.String(values.StrLoggingInToVARDEX)
 	done := values.String(values.StrDone)
@@ -86,6 +87,8 @@ func TestTurnOnProgress(t *testing.T) {
 		{"not reported yet", "", nil, []progressRow{{login, ""}}},
 		{"login", libwallet.TradingStageLogin, nil, []progressRow{{login, ""}}},
 		{"login, server", libwallet.TradingStageServer, nil, []progressRow{{login, ""}}},
+		{"cancel", libwallet.TradingStageCancel, nil, []progressRow{{values.String(values.StrCancellingOpenOrder), ""}}},
+		{"cancel, syncs reported before", libwallet.TradingStageCancel, syncs, []progressRow{{values.String(values.StrCancellingOpenOrder), ""}}},
 		{"sync", libwallet.TradingStageSync, syncs, []progressRow{{login, done},
 			{btc, values.StringF(values.StrTradingSyncing, 45)}, {ltc, done}}},
 		{"restoring", libwallet.TradingStageRestoring, synced, []progressRow{{login, done},
@@ -251,9 +254,10 @@ func TestResetStartupCheck(t *testing.T) {
 	if field != values.String(values.StrTradingStartupInvalid) || err != nil || checked {
 		t.Errorf("wrong password: field %q, err %v, checked %v; want the startup field's error and no check", field, err, checked)
 	}
-	_, field, _ = checkResetStartup("x", func(string) error { return errors.New("db closed") }, check)
-	if field != values.TranslateErr("db closed") || checked {
-		t.Errorf("verify failing otherwise: field %q, checked %v", field, checked)
+	// Not the field's: the dialog shows it above the fields.
+	_, field, err = checkResetStartup("x", func(string) error { return errors.New("db closed") }, check)
+	if field != "" || err == nil || err.Error() != values.TranslateErr("db closed") || checked {
+		t.Errorf("verify failing otherwise: field %q, err %v, checked %v; want the error, not the field's", field, err, checked)
 	}
 	gotDust, field, err := checkResetStartup("x", right, check)
 	if field != "" || !errors.Is(err, libwallet.ErrTradingNotRunning) || !checked {
@@ -276,6 +280,14 @@ func TestRemovableUnopened(t *testing.T) {
 	for id, want := range map[int]bool{1: true, 2: true, 3: false, 4: false} {
 		if got := removableUnopened(bad, id); got != want {
 			t.Errorf("wallet %d: removable %v, want %v", id, got, want)
+		}
+	}
+	// The Trading pages offer the same removal.
+	bad[1].Name = "trading"
+	for id, want := range map[int]bool{1: true, 2: true, 3: false, 4: false} {
+		got, name, ok := unopenedTrading(bad, id)
+		if ok != want || (ok && (got != id || name != bad[id].Name)) || (!ok && got != -1) {
+			t.Errorf("wallet %d on a Trading page: %d %q %v, want removable %v", id, got, name, ok, want)
 		}
 	}
 }

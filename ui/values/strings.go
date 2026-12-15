@@ -39,7 +39,8 @@ func init() {
 
 			kv := matches[0]
 			key := trimQuotes(kv[1])
-			value := trimQuotes(kv[2])
+			// The files are raw strings: a "\n" in them is two characters.
+			value := strings.ReplaceAll(trimQuotes(kv[2]), `\n`, "\n")
 
 			m[key] = value
 		}
@@ -1256,6 +1257,11 @@ const (
 	StrTradingSpendingInvalid       = "tradingSpendingInvalid"
 	StrTradingStartupInvalid        = "tradingStartupInvalid"
 	StrTradingWalletNotOpened       = "tradingWalletNotOpened"
+	StrTradingNotRunningPage        = "tradingNotRunningPage"
+	StrLockedInOrders               = "lockedInOrders"
+	StrInSwapContracts              = "inSwapContracts"
+	StrInBonds                      = "inBonds"
+	StrReservedForBondRenewal       = "reservedForBondRenewal"
 	StrTradingResetNotRunning       = "tradingResetNotRunning"
 	StrTradingDeleteReason          = "tradingDeleteReason"
 	StrTradingWipeRefused           = "tradingWipeRefused"
@@ -1283,5 +1289,6 @@ const (
 	StrTradingSyncing             = "tradingSyncing"
 	StrTradingWaiting             = "tradingWaiting"
 	StrRestoringVARDEXAccount     = "restoringVARDEXAccount"
+	StrCancellingOpenOrder        = "cancellingOpenOrder"
 	StrTradingRestoreWallet       = "tradingRestoreWallet"
 )

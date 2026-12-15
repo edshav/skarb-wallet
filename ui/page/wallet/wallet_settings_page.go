@@ -573,7 +573,7 @@ func (pg *SettingsPage) deleteTradingWalletModal(walletDeleted func()) *modal.Cr
 		SetPositiveButtonCallback(func(_, startup string, pm *modal.CreatePasswordModal) bool {
 			dust, field, err := checkResetStartup(startup, pg.AssetsManager.VerifyStartupPassphrase, pg.AssetsManager.CheckTradingReset)
 			if field != "" {
-				pm.SetError(field)
+				pm.SetPasswordError(field)
 				return false
 			}
 			if listedRefusal(err) {

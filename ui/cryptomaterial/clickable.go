@@ -36,6 +36,9 @@ func (cl *Clickable) ChangeStyle(style *values.ClickableStyle) {
 	cl.style = style
 }
 
+// Click queues a click, as a press does.
+func (cl *Clickable) Click() { cl.button.Click() }
+
 func (cl *Clickable) Clicked(gtx C) bool {
 	return cl.button.Clicked(gtx)
 }

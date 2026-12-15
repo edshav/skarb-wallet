@@ -1979,12 +1979,21 @@ func TestTurnOnWaitsForKeptCancel(t *testing.T) {
 			}
 		}
 		mgr.dex.resetCancelEnd = end
-		var stages []string // no login here: progress gets only the wait's stage
+		// No core login here, with the server out of reach: the login stage
+		// is the turn-on's own, sent once the kept core's wait is over.
+		var stages []string
 		if err := mgr.TurnOnTrading(a.GetWalletID(), spend, startup, func(p TradingProgress) { stages = append(stages, p.Stage) }); err == nil {
 			t.Fatalf("%s: turn-on passed with the server out of reach", what)
 		}
-		if waits := len(slept) == 1 && slept[0] > 0; waits != slices.Equal(stages, []string{TradingStageCancel}) {
-			t.Errorf("%s: progress %v while waiting %v, want the cancel stage exactly when it waits", what, stages, slept)
+		var want []string
+		if len(slept) == 1 && slept[0] > 0 {
+			want = []string{TradingStageCancel}
+		}
+		if keep {
+			want = append(want, TradingStageLogin)
+		}
+		if !slices.Equal(stages, want) {
+			t.Errorf("%s: progress %v while waiting %v, want %v", what, stages, slept, want)
 		}
 	}
 	turnOn("a core kept inside the window", true, time.Now().Add(time.Minute))
@@ -2003,13 +2012,33 @@ func TestTurnOnWaitsForKeptCancel(t *testing.T) {
 	if len(slept) != 0 {
 		t.Errorf("no core kept: waited %v, want no wait", slept)
 	}
+	// A caller with no progress callback, inside the window: the wait's and
+	// the login's reports both skipped.
+	if _, err := mgr.startDEX(); err != nil {
+		t.Fatal(err)
+	}
+	mgr.dex.resetCancelEnd = time.Now().Add(time.Minute)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("a core kept, no progress: turn-on panicked: %v", r)
+			}
+		}()
+		if err := mgr.TurnOnTrading(a.GetWalletID(), spend, startup, nil); err == nil {
+			t.Error("a core kept, no progress: turn-on passed with the server out of reach")
+		}
+	}()
 	if _, err := mgr.startDEX(); err != nil {
 		t.Fatal(err)
 	}
 	mgr.dex.resetCancelEnd = time.Now().Add(time.Minute)
 	shutDown = true
-	if err := mgr.TurnOnTrading(a.GetWalletID(), spend, startup, nil); err == nil || !strings.Contains(err.Error(), "during the wait") {
+	var stages []string
+	if err := mgr.TurnOnTrading(a.GetWalletID(), spend, startup, func(p TradingProgress) { stages = append(stages, p.Stage) }); err == nil || !strings.Contains(err.Error(), "during the wait") {
 		t.Errorf("turn-on shut down in its wait: %v, want it stopped before handing the wallet over", err)
+	}
+	if !slices.Equal(stages, []string{TradingStageCancel}) {
+		t.Errorf("turn-on shut down in its wait: progress %v, want only the wait's", stages)
 	}
 }
 
