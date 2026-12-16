@@ -82,7 +82,7 @@ func postBondCases(t *testing.T) []*bondCase {
 	for _, id := range []uint32{mon.BipID, btc.BipID, ltc.BipID} {
 		h := newTradingHarness(t)
 		h.ltcSynced(t)
-		xc, err := h.core.GetDEXConfig(host, nil)
+		xc, err := h.core.Exchange(host)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,14 +306,7 @@ func TestBondsRenewalOff(t *testing.T) {
 	// The server stopped: core keeps its config, so renewal can be turned on,
 	// and posts nothing while disconnected. VAR's account: refused for
 	// renewal alone, until the account is disabled, which renews nothing.
-	serverUp := true
-	t.Cleanup(func() {
-		if !serverUp {
-			dexServer(t, true)
-		}
-	})
 	dexServer(t, false)
-	serverUp = false
 	for _, c := range cases[:2] {
 		waitFor(t, c.sym+" core to lose the server", time.Minute, func() bool {
 			x, err := c.h.core.Exchange(host)
@@ -377,7 +370,6 @@ func TestBondsRenewalOff(t *testing.T) {
 		t.Fatalf("check with BTC renewal off and sent out: %v, %v", dust, err)
 	}
 	dexServer(t, true)
-	serverUp = true
 }
 
 // TestBondsServerGone, for a VAR, a BTC and an LTC bond: with the bond held
@@ -388,14 +380,7 @@ func TestBondsRenewalOff(t *testing.T) {
 func TestBondsServerGone(t *testing.T) {
 	host := vardexHosts[utils.Simulation]
 	cases := postBondCases(t)
-	serverUp := true
-	t.Cleanup(func() {
-		if !serverUp {
-			dexServer(t, true)
-		}
-	})
 	dexServer(t, false)
-	serverUp = false
 	for _, c := range cases {
 		c.h = c.h.restart(t)
 		b := c.h.blocked(t, c.sym+" server out of reach since the start")
@@ -421,5 +406,4 @@ func TestBondsServerGone(t *testing.T) {
 		}
 	}
 	dexServer(t, true)
-	serverUp = true
 }

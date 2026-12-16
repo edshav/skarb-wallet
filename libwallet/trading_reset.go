@@ -311,9 +311,14 @@ func storedSwaps(c *core.Core, blocked *TradingResetBlockedError) error {
 	return nil
 }
 
-// longestEpoch is the longest epoch of the markets core holds a config for.
+// longestEpoch is the longest epoch of the markets core holds a config for,
+// on the servers it has an account with: a view-only connection places no
+// order, so no cancel waits for its epochs.
 func longestEpoch(xcs map[string]*core.Exchange) (d time.Duration) {
 	for _, xc := range xcs {
+		if xc.ViewOnly {
+			continue
+		}
 		for _, m := range xc.Markets {
 			d = max(d, time.Duration(m.EpochLen)*time.Millisecond)
 		}
@@ -407,9 +412,16 @@ func tradingBlockers(c *core.Core, appPW []byte, loggedIn bool, dexDir string, b
 	// host an older build used is lost with the data too.
 	enabledBonds := false
 	for host, x := range c.Exchanges() {
-		_, bonds, err := c.AccountExport(appPW, host)
-		if err != nil {
-			return nil, fmt.Errorf("reading the DEX's bonds: %w", err)
+		// A view-only connection has no account key for the export to read. It
+		// can hold bonds of a suspended account its discovery skipped, which
+		// core lists only once restarted, and only with the server's config:
+		// until then this misses them, and storedBonds refuses the delete.
+		bonds := slices.Concat(x.Auth.LiveBonds, x.Auth.ExpiredBonds)
+		if !x.ViewOnly {
+			var err error
+			if _, bonds, err = c.AccountExport(appPW, host); err != nil {
+				return nil, fmt.Errorf("reading the DEX's bonds: %w", err)
+			}
 		}
 		held := false // core keeps refunded bonds in the list
 		for _, b := range bonds {
