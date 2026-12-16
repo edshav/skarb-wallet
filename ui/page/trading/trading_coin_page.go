@@ -320,6 +320,7 @@ func (pg *CoinPage) handleSend(gtx C) {
 		pg.lastInput = input
 		pg.amount.SetError("")
 		pg.address.SetError("")
+		addrErr, amountErr = "", "" // of the form before the change
 		pg.estimateFee(addr)
 	}
 	if startup := pg.startup.Editor.Text(); startup != pg.lastStartup {

@@ -451,6 +451,15 @@ func TestCoinPageErrors(t *testing.T) {
 	if pg.address.HasError() || pg.amount.HasError() {
 		t.Error("form changed: field errors kept")
 	}
+	// An estimate that failed right before the form changes is of the old form.
+	pg.mu.Lock()
+	pg.amountErr, pg.addrErr = "old", "old"
+	pg.mu.Unlock()
+	pg.address.Editor.SetText("a third")
+	frame(pg)
+	if pg.amount.HasError() {
+		t.Error("form changed: the old form's amount error shows")
+	}
 
 	f.mu.Lock()
 	f.fee = func(uint64) (uint64, bool, error) { return 0, false, libwallet.ErrTradingInsufficientFunds }
