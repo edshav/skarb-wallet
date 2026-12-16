@@ -68,6 +68,8 @@ type AssetsManager struct {
 
 	// dex is the DEX client, which runs only with trading on.
 	dex dexState
+	// firstBond is held while the VARDEX account's first bond is posted.
+	firstBond sync.Mutex
 
 	// passChange is held through a spending passphrase change, which on
 	// the trading wallet spans the wallet, its trading account and the DEX

@@ -17,7 +17,8 @@ import (
 // tradingGroup is the sidebar's Trading group, between Overview and the
 // wallet list, with trading on and its turn-on done: a page per coin core
 // holds besides VAR (screens.md step 3), each opening into its tabs as a
-// wallet does. The other rows come with their screens (steps 2, 4-7).
+// wallet does, then Bond (step 2). The other rows come with their screens
+// (steps 4-7).
 func (hp *HomePage) tradingGroup() []layout.FlexChild {
 	if !walletpage.TradingGroupShown(hp.AssetsManager, hp.tradingWalletID) {
 		return nil
@@ -38,6 +39,13 @@ func (hp *HomePage) tradingGroup() []layout.FlexChild {
 		}))
 	}
 	return append(children,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			color := hp.Theme.Color.GrayText1
+			if hp.bondOpen() {
+				color = hp.Theme.Color.Primary
+			}
+			return hp.navRow(gtx, hp.coinClick(values.StrBond, ""), values.String(values.StrBond), color)
+		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
 		layout.Rigid(hp.Theme.Separator().Layout),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
@@ -71,7 +79,8 @@ func (hp *HomePage) layoutCoinEntry(gtx layout.Context, coin string, page *tradi
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
 }
 
-// coinClick is the click of a coin's row, tab "", or of one of its tabs.
+// coinClick is the click of a coin's row, tab "", or of one of its tabs; or
+// of the Bond row, by its key.
 func (hp *HomePage) coinClick(coin, tab string) *cryptomaterial.Clickable {
 	if hp.coinClicks == nil {
 		hp.coinClicks = make(map[string]*cryptomaterial.Clickable)
@@ -83,11 +92,11 @@ func (hp *HomePage) coinClick(coin, tab string) *cryptomaterial.Clickable {
 	return hp.coinClicks[key]
 }
 
-// handleTradingClicks opens a coin's page, on Info from its row.
+// handleTradingClicks opens a coin's page, on Info from its row, or Bond.
 func (hp *HomePage) handleTradingClicks(gtx layout.Context) {
 	// The group gone (trading off, as after the unopened wallet's removal),
-	// a coin page left showing would say trading is not running.
-	if hp.currentCoinPage() != nil && !walletpage.TradingGroupShown(hp.AssetsManager, hp.tradingWalletID) {
+	// a page of it left showing would say trading is not running.
+	if hp.tradingPageOpen() && !walletpage.TradingGroupShown(hp.AssetsManager, hp.tradingWalletID) {
 		hp.showOverview()
 	}
 	for _, coin := range hp.tradingCoins() {
@@ -102,7 +111,22 @@ func (hp *HomePage) handleTradingClicks(gtx layout.Context) {
 			hp.openCoin(coin, tab)
 		}
 	}
+	if hp.coinClick(values.StrBond, "").Clicked(gtx) {
+		hp.drawerOpen = false
+		hp.selectedWalletID = -1
+		if !hp.bondOpen() {
+			hp.Display(trading.NewBondPage(hp.Load, func(coin string) { hp.openCoin(coin, values.StrReceive) }))
+		}
+	}
 }
+
+func (hp *HomePage) bondOpen() bool {
+	_, ok := hp.CurrentPage().(*trading.BondPage)
+	return ok
+}
+
+// tradingPageOpen reports whether a page of the Trading group shows.
+func (hp *HomePage) tradingPageOpen() bool { return hp.bondOpen() || hp.currentCoinPage() != nil }
 
 func (hp *HomePage) currentCoinPage() *trading.CoinPage {
 	p, _ := hp.CurrentPage().(*trading.CoinPage)
@@ -110,9 +134,10 @@ func (hp *HomePage) currentCoinPage() *trading.CoinPage {
 }
 
 // overviewSelected: Overview is the open page when no wallet is (walletID
-// -1) and no coin page is either, which also leaves walletID at -1.
-func overviewSelected(walletID int, coinOpen bool) bool {
-	return walletID < 0 && !coinOpen
+// -1) and no page of the Trading group is either, which also leaves walletID
+// at -1.
+func overviewSelected(walletID int, tradingOpen bool) bool {
+	return walletID < 0 && !tradingOpen
 }
 
 // openCoin shows coin's page on tab.

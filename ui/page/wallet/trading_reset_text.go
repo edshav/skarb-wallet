@@ -111,7 +111,7 @@ func tradingResetConfirmText(dust []libwallet.TradingCoin) string {
 // tradingAmount formats a BTC or LTC amount.
 func tradingAmount(c libwallet.TradingCoin) string { return CoinAmount(c.Atoms, c.Symbol) }
 
-// CoinAmount shows atoms of a BTC or LTC amount, 8 decimals each, with its
+// CoinAmount shows atoms of a VAR, BTC or LTC amount, 8 decimals each, with its
 // symbol and no trailing zeros, and a decimal comma in Ukrainian.
 func CoinAmount(atoms uint64, symbol string) string {
 	s := strings.TrimRight(fmt.Sprintf("%d.%08d", atoms/1e8, atoms%1e8), "0")
