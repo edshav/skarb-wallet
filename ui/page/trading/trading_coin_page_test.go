@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,10 +243,15 @@ func TestCoinPageSend(t *testing.T) {
 	if got := pg.startup.Editor.Text(); got != "" {
 		t.Errorf("tab switch: startup field kept %q", got)
 	}
+	pg.SelectTab(values.StrSend)
 	pg.startup.Editor.SetText("pass")
+	frame(pg)
+	if pg.lastStartup != "pass" {
+		t.Fatalf("the form read %q", pg.lastStartup)
+	}
 	pg.OnNavigatedFrom()
-	if got := pg.startup.Editor.Text(); got != "" {
-		t.Errorf("page left: startup field kept %q", got)
+	if got := pg.startup.Editor.Text() + pg.lastStartup; got != "" {
+		t.Errorf("page left: startup password kept %q", got)
 	}
 }
 
@@ -426,6 +432,18 @@ func TestCoinPageReadLoop(t *testing.T) {
 	pg.OnNavigatedTo()
 	waitFor(t, "shown again: no read", func() bool { return f.count(&f.reads) > n })
 	pg.OnNavigatedFrom()
+
+	// Each frame starts the loop: only the first does.
+	var runs atomic.Int32
+	l := newReadLoop()
+	l.start(func() { runs.Add(1) })
+	l.start(func() { runs.Add(1) })
+	waitFor(t, "started: no read", func() bool { return runs.Load() > 0 })
+	time.Sleep(100 * time.Millisecond)
+	if got := runs.Load(); got != 1 {
+		t.Errorf("started twice: %d loops", got)
+	}
+	l.stop()
 	// Home passes a page shown over it on to this one's OnNavigatedFrom, not
 	// its return: drawing the page starts the reads again.
 	n = f.count(&f.reads)
@@ -457,8 +475,8 @@ func TestCoinPageErrors(t *testing.T) {
 	pg.mu.Unlock()
 	pg.address.Editor.SetText("a third")
 	frame(pg)
-	if pg.amount.HasError() {
-		t.Error("form changed: the old form's amount error shows")
+	if pg.amount.HasError() || pg.address.HasError() {
+		t.Error("form changed: the old form's errors show")
 	}
 
 	f.mu.Lock()

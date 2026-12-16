@@ -1,14 +1,12 @@
 package trading
 
 import (
-	"context"
 	"errors"
 	"image"
 	"io"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"gioui.org/font"
 	"gioui.org/io/clipboard"
@@ -33,9 +31,8 @@ const CoinPageID = "TradingCoin"
 var CoinTabs = []string{values.StrInfo, values.StrSend, values.StrReceive, values.StrTransactions}
 
 const (
-	recentTxs   = 5  // on Info
-	txsPerPage  = 20 // on Transactions
-	refreshTick = 5 * time.Second
+	recentTxs  = 5  // on Info
+	txsPerPage = 20 // on Transactions
 )
 
 // coinBackend is what the page asks of libwallet; the AssetsManager.
@@ -66,8 +63,8 @@ type coinState struct {
 type CoinPage struct {
 	*app.GenericPageModal
 	*load.Load
+	readLoop
 	be     coinBackend
-	tick   time.Duration // how often a shown page reads core again
 	symbol string
 	chrome *chrome
 	list   *widget.List
@@ -90,9 +87,6 @@ type CoinPage struct {
 	addrErr, amountErr, startupErr string
 	clearForm, clearStartup        bool
 
-	cancel context.CancelFunc
-	wake   chan struct{}
-
 	viewAll, copyAddr, nextAddr, prevPage, nextPage *cryptomaterial.Clickable
 	address, amount, startup                        cryptomaterial.Editor
 	max, send                                       cryptomaterial.Button
@@ -110,8 +104,8 @@ func newCoinPage(l *load.Load, be coinBackend, symbol, tab string) *CoinPage {
 	pg := &CoinPage{
 		GenericPageModal: app.NewGenericPageModal(CoinPageID + symbol),
 		Load:             l,
+		readLoop:         newReadLoop(),
 		be:               be,
-		tick:             refreshTick,
 		symbol:           symbol,
 		chrome:           newChrome(l),
 		list:             &widget.List{List: layout.List{Axis: layout.Vertical}},
@@ -128,7 +122,6 @@ func newCoinPage(l *load.Load, be coinBackend, symbol, tab string) *CoinPage {
 		startup:          l.Theme.EditorPassword(new(widget.Editor), values.String(values.StrStartupPassword)),
 		max:              l.Theme.OutlineButton(values.String(values.StrMax)),
 		send:             l.Theme.Button(values.String(values.StrSend)),
-		wake:             make(chan struct{}, 1),
 	}
 	pg.address.Editor.SingleLine, pg.amount.Editor.SingleLine, pg.startup.Editor.SingleLine = true, true, true
 	pg.SelectTab(tab)
@@ -160,42 +153,13 @@ func (pg *CoinPage) OnNavigatedTo() { pg.startReads() }
 
 // startReads starts the read loop unless it runs. Layout calls it too: Home
 // passes a page over it on to this one's OnNavigatedFrom, not its return.
-func (pg *CoinPage) startReads() {
-	if pg.cancel != nil {
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	pg.cancel = cancel
-	go func(wake <-chan struct{}) {
-		t := time.NewTicker(pg.tick)
-		defer t.Stop()
-		for {
-			pg.refresh()
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-			case <-wake:
-			}
-		}
-	}(pg.wake)
-}
+func (pg *CoinPage) startReads() { pg.start(pg.refresh) }
 
 // OnNavigatedFrom stops the reads and drops the startup password.
 func (pg *CoinPage) OnNavigatedFrom() {
 	pg.startup.Editor.SetText("")
-	if pg.cancel != nil {
-		pg.cancel()
-		pg.cancel = nil
-	}
-}
-
-// refreshSoon asks the read loop for a read now.
-func (pg *CoinPage) refreshSoon() {
-	select {
-	case pg.wake <- struct{}{}:
-	default: // one is due already
-	}
+	pg.lastStartup = ""
+	pg.stop()
 }
 
 // refresh reads the wallet and the transactions the tab shows.

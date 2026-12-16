@@ -15,4 +15,5 @@ const (
 	AccountsDropdownGroup
 	CoinTypeDropdownGroup
 	HDPathDropdownGroup
+	MarketDropdownGroup
 )
