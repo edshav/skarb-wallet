@@ -38,7 +38,7 @@ func (h *tradingHarness) fundNative(t *testing.T, assetID uint32, amt string) {
 	}
 	nativeCtl(t, chain, "alpha", "sendtoaddress", addr, amt)
 	nativeCtl(t, chain, "mine-alpha", "1")
-	waitFor(t, "core's "+chain+" funds", time.Minute, func() bool {
+	waitFor(t, "core's "+chain+" funds", nativeCredit, func() bool {
 		bal, err := h.core.AssetBalance(assetID)
 		return err == nil && bal.Available > 0
 	})

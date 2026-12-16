@@ -1692,11 +1692,18 @@ func (h *tradingHarness) blocked(t *testing.T, what string) *TradingResetBlocked
 	return b
 }
 
+// nativeCredit is the wait for core's BTC or LTC wallet to show a transaction
+// just mined. A new wallet can report itself synced once and then go through
+// the whole simnet chain again, a block and a database commit at a time, with
+// the transaction shown at the end: 84 s for 972 BTC blocks on 2026-12-16, and
+// the chain grows with each run.
+const nativeCredit = 5 * time.Minute
+
 // coreBTC waits for core's BTC balance, available, immature and locked
 // together, to reach atoms.
 func (h *tradingHarness) coreBTC(t *testing.T, what string, ok func(uint64) bool) {
 	t.Helper()
-	waitFor(t, what, time.Minute, func() bool {
+	waitFor(t, what, nativeCredit, func() bool {
 		bal, err := h.core.AssetBalance(btc.BipID)
 		return err == nil && ok(bal.Available+bal.Immature+bal.Locked)
 	})
