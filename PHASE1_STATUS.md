@@ -61,7 +61,6 @@ $ GOFLAGS="-mod=mod" go build .         # produces 44MB darwin/arm64 binary
 Створено окремі файли зі stubs, щоб UI компілювався без переробки:
 
 #### `libwallet/phase1_stubs.go`
-- `AssetsManager.RateSource` (no-op `rateSourceStub`) — FX rate fetching
 - `AssetsManager.Politeia` (no-op `politeiaStub`) — governance
 - `AssetsManager.DexClient()` (no-op `dexClientStub`) — DCRDEX
 - `AssetsManager.AllBTC/LTCWallets`, `BTC/LTCBadWallets`, `BTC/LTCHDPrefix` — BTC/LTC accessors
@@ -94,7 +93,6 @@ $ GOFLAGS="-mod=mod" go build .         # produces 44MB darwin/arm64 binary
 ### B. Викинути всі stubs `phase1_stubs.go` та `account_mixer_stub.go`
 
 Замінити no-op методи на справжні implementations від monetarium-wallet, або повністю прибрати call-sites:
-- `RateSource` → інтегрувати реальне джерело курсів (CoinGecko / Kraken API).
 - `Politeia`, `DexClient` — викинути виклики з UI; функціонал не потрібен.
 - `VSPTicketInfo`, `TicketMaturity` etc. — функціонал stake hidden у v1; виклики прибрати.
 

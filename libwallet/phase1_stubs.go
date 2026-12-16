@@ -12,27 +12,6 @@ import (
 	"github.com/monetarium/skarb-wallet/libwallet/utils"
 )
 
-// rateSourceStub satisfies the surface area that the UI calls on the original
-// ext.RateSource. All methods are no-ops returning safe zero values.
-type rateSourceStub struct{}
-
-func (rateSourceStub) Name() string                                  { return "" }
-func (rateSourceStub) ToggleSource(_ string) error                   { return nil }
-func (rateSourceStub) ToggleStatus(_ bool)                           {}
-func (rateSourceStub) Refresh(_ bool)                                {}
-func (rateSourceStub) IsRateListenerExist(_ string) bool             { return true }
-func (rateSourceStub) AddRateListener(_ interface{}, _ string) error { return nil }
-func (rateSourceStub) RemoveRateListener(_ string)                   {}
-func (rateSourceStub) IsWarningMsgListenerExist(_ string) bool       { return true }
-func (rateSourceStub) AddWarningMsgListener(_ interface{}, _ string) error {
-	return nil
-}
-func (rateSourceStub) RemoveWarningMsgListener(_ string) {}
-func (rateSourceStub) Ready() bool                        { return false }
-func (rateSourceStub) GetTicker(_ interface{}, _ ...bool) *tickerStub {
-	return nil
-}
-
 // dexClientStub is the no-op DCRDEX client returned by DexClient().
 type dexClientStub struct{}
 
@@ -57,11 +36,6 @@ func (politeiaStub) AddNotificationListener(_ interface{}, _ string) error { ret
 func (politeiaStub) RemoveNotificationListener(_ string)                   {}
 func (politeiaStub) AddSyncCallback(_ interface{}, _ string) error         { return nil }
 func (politeiaStub) RemoveSyncCallback(_ string)                           {}
-
-// tickerStub is the no-op ticker returned by RateSource.GetTicker.
-type tickerStub struct {
-	LastTradePrice float64
-}
 
 // AllBTCWallets returns nothing; BTC support is not part of the Monetarium fork.
 func (mgr *AssetsManager) AllBTCWallets() []sharedW.Asset { return nil }
