@@ -873,6 +873,10 @@ func TestResetTrading(t *testing.T) {
 	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
 		t.Fatal(err)
 	}
+	// A turn-on that finished: its discovery returned, so no start resumes it.
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingDiscoveredKey, true); err != nil {
+		t.Fatal(err)
+	}
 	mgr.stopCore(false)
 	// After a start that went on without trading: no login, so no bond check.
 	if err := mgr.ResetTrading(startup); !errors.Is(err, ErrTradingNotRunning) {
@@ -1014,7 +1018,7 @@ func TestResetTrading(t *testing.T) {
 }
 
 // TestStartTradingOff checks a start with trading off: no DEX client, no DEX
-// data.
+// data, the turn-on lock free, also after a start that fails.
 func TestStartTradingOff(t *testing.T) {
 	dir := t.TempDir()
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
@@ -1031,6 +1035,22 @@ func TestStartTradingOff(t *testing.T) {
 	if mgr.dex.core != nil {
 		t.Error("core running with trading off")
 	}
+	if !mgr.dex.turnOn.TryLock() {
+		t.Error("the turn-on lock held after a start with trading off")
+	}
+	mgr.dex.turnOn.Unlock() // freed either way: the cleanup's Shutdown waits for it
+
+	// A trading wallet no longer there: the start fails and frees the lock.
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, 999); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.StartTrading("any", nil); !errors.Is(err, ErrTradingWalletUnusable) {
+		t.Errorf("a start with the trading wallet gone: %v, want %v", err, ErrTradingWalletUnusable)
+	}
+	if !mgr.dex.turnOn.TryLock() {
+		t.Error("the turn-on lock held after a failed start")
+	}
+	mgr.dex.turnOn.Unlock()
 }
 
 // TestStartupPassphraseGuards checks the startup passphrase while it is the
@@ -2018,6 +2038,10 @@ func TestBrokenNativeWallet(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	// A turn-on that finished: its discovery returned, so no start resumes it.
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingDiscoveredKey, true); err != nil {
 		t.Fatal(err)
 	}
 	mgr.stopCore(false)

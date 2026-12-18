@@ -273,6 +273,11 @@ func (mgr *AssetsManager) deleteTradingData() error {
 	if err := mgr.params.DB.Delete(appConfigBucketName, tradingWalletKey); err != nil && !errors.Is(err, storm.ErrNotFound) {
 		return fmt.Errorf("turning trading off: %w", err)
 	}
+	for _, key := range []string{tradingDiscoveredKey, tradingAccountXpubKey} {
+		if err := mgr.params.DB.Delete(appConfigBucketName, key); err != nil && !errors.Is(err, storm.ErrNotFound) {
+			return fmt.Errorf("clearing %s: %w", key, err)
+		}
+	}
 	// Renamed first, so a stop during the removal leaves no part of it in
 	// place for the next turn-on; what such a stop left is removed here.
 	entries, _ := os.ReadDir(filepath.Dir(mgr.dexDir()))
