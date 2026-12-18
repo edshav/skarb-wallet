@@ -15,10 +15,9 @@ import (
 )
 
 // tradingGroup is the sidebar's Trading group, between Overview and the
-// wallet list, with trading on and its turn-on done: Markets (screens.md
-// steps 4-5), then a page per coin core holds besides VAR (step 3), each
-// opening into its tabs as a wallet does. The other rows come with their
-// screens (steps 2, 7).
+// wallet list, with trading on and its turn-on done: a page per coin core
+// holds besides VAR (screens.md step 3), each opening into its tabs as a
+// wallet does. The other rows come with their screens (steps 2, 4-7).
 func (hp *HomePage) tradingGroup() []layout.FlexChild {
 	if !walletpage.TradingGroupShown(hp.AssetsManager, hp.tradingWalletID) {
 		return nil
@@ -79,8 +78,7 @@ func (hp *HomePage) layoutCoinEntry(gtx layout.Context, coin string, page *tradi
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
 }
 
-// coinClick is the click of a coin's row, tab "", or of one of its tabs; or
-// of the Markets row, by its key.
+// coinClick is the click of a coin's row, tab "", or of one of its tabs.
 func (hp *HomePage) coinClick(coin, tab string) *cryptomaterial.Clickable {
 	if hp.coinClicks == nil {
 		hp.coinClicks = make(map[string]*cryptomaterial.Clickable)
@@ -92,7 +90,7 @@ func (hp *HomePage) coinClick(coin, tab string) *cryptomaterial.Clickable {
 	return hp.coinClicks[key]
 }
 
-// handleTradingClicks opens Markets, or a coin's page, on Info from its row.
+// handleTradingClicks opens a coin's page, on Info from its row.
 func (hp *HomePage) handleTradingClicks(gtx layout.Context) {
 	// The group gone (trading off, as after the unopened wallet's removal),
 	// a page of it left showing would say trading is not running.
