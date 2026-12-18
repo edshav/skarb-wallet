@@ -201,15 +201,10 @@ func (mgr *AssetsManager) SetCurrencyConversionExchange(xc string) {
 	mgr.SaveAppConfigValue(sharedW.CurrencyConversionConfigKey, xc)
 }
 
-// ExchangeRateFetchingEnabled returns true if privacy mode isn't turned on and
-// a valid exchange rate source is configured.
-func (mgr *AssetsManager) ExchangeRateFetchingEnabled() bool {
-	if mgr.IsPrivacyModeOn() {
-		return false
-	}
-	xc := mgr.GetCurrencyConversionExchange()
-	return xc != "" && xc != values.DefaultExchangeValue
-}
+// ExchangeRateFetchingEnabled is the one gate of the USD figures on balances
+// and in the send form. Off for every coin: VAR has no rate, and a total
+// without it would mislead. The trading screens read ShowUSDValue instead.
+func (mgr *AssetsManager) ExchangeRateFetchingEnabled() bool { return false }
 
 // GetLanguagePreference returns the language preference.
 func (mgr *AssetsManager) GetLanguagePreference() string {
