@@ -214,7 +214,9 @@ func lastPenalty(notes []*db.Notification) *Penalty {
 // PostFirstBond posts the account's first bond, atoms of the coin, renewal
 // on; core checks the startup passphrase, its app password. It posts nothing
 // for an account that turns out to exist: a second post, or an account core
-// found since the page read it.
+// found since the page read it. One core's own lookup finds paid gets renewal
+// on in the coin picked, with the cap: core then posts one bond of that coin
+// only if the bonds it found do not hold the tier.
 func (mgr *AssetsManager) PostFirstBond(symbol string, atoms uint64, startupPass string) error {
 	id, err := bondCoinID(symbol)
 	if err != nil {

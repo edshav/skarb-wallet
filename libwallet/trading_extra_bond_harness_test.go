@@ -16,6 +16,10 @@ import (
 	"decred.org/dcrdex/client/asset/mon"
 	"decred.org/dcrdex/client/core"
 	"decred.org/dcrdex/dex/order"
+
+	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
+	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
+	"github.com/monetarium/skarb-wallet/libwallet/utils"
 )
 
 // penaltyCase is one Skarb at tier 1, suspended by one or two failed matches
@@ -180,5 +184,78 @@ func TestExtraBondKeepsTrading(t *testing.T) {
 			return false
 		})
 		c.trades(t, "after the renewal")
+	}
+}
+
+// TestFirstBondFindsAccount: a first bond from the seed of an account already
+// paid, in a profile whose core holds only the view-only record, posts no
+// bond: core's own lookup finds the account, and renewal goes on in the coin
+// picked, with the cap, the found bond kept.
+func TestFirstBondFindsAccount(t *testing.T) {
+	firstBond := func(mgr *AssetsManager) *BondChoice {
+		t.Helper()
+		st, err := mgr.TradingBondStatus()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Account || !st.NoBond() {
+			t.Fatalf("before the first bond: %+v, want no account", st)
+		}
+		ch := st.Choice("VAR")
+		if ch == nil {
+			t.Fatalf("no VAR bond choice in %+v", st)
+		}
+		if err := mgr.PostFirstBond(ch.Symbol, ch.Amount, hStartup); err != nil {
+			t.Fatalf("first bond: %v", err)
+		}
+		return ch
+	}
+	h := newTradingHarness(t)
+	h.fund(t, 3, 0)
+	firstBond(h.mgr)
+	waitFor(t, "the server to hold the bond", 3*time.Minute, func() bool {
+		if st, err := h.mgr.TradingBondStatus(); err == nil && len(st.Live) > 0 {
+			return true
+		}
+		mineAll(t)
+		time.Sleep(2 * time.Second)
+		return false
+	})
+	seed, err := h.w.DecryptSeed(hSpend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shutdown(h.mgr)
+
+	mgr := newHarnessManager(t)
+	a, err := mgr.RestoreDCRWallet("restored", seed, hSpend, sharedW.WordSeed33, sharedW.PassphraseTypePass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw := a.(*dcr.Asset)
+	rw.SaveUserConfigValue(sharedW.SpvPersistentPeerAddressesConfigKey, "127.0.0.1:19660;127.0.0.1:19670")
+	if err := rw.SpvSync(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the restored wallet's sync", time.Minute, rw.IsSynced)
+	if err := mgr.TurnOnTrading(rw.GetWalletID(), hSpend, hStartup, nil); err != nil {
+		t.Fatal(err)
+	}
+	r := &tradingHarness{mgr: mgr, w: rw, core: mgr.dex.core, acct: uint32(rw.ReadInt32ConfigValueForKey(tradingAccountKey, -1))}
+	waitFor(t, "the restored DEX VAR wallet's sync", 2*time.Minute, func() bool {
+		s := r.core.WalletState(mon.BipID)
+		return s != nil && s.Synced
+	})
+	r.fund(t, 3, 0)
+	ch := firstBond(mgr)
+	x, err := r.core.Exchange(vardexHosts[utils.Simulation])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if au := x.Auth; x.ViewOnly || au.TargetTier != 1 || au.BondAssetID != mon.BipID || au.MaxBondedAmt != 4*ch.Amount ||
+		len(au.PendingBonds) != 0 || len(au.LiveBonds) != 1 {
+		t.Errorf("after a first bond that found the account: view-only %v, tier %d in %d, cap %d, %d pending, %d live; "+
+			"want renewal on in VAR with a cap of 4 bonds, %d, and the found bond only",
+			x.ViewOnly, au.TargetTier, au.BondAssetID, au.MaxBondedAmt, len(au.PendingBonds), len(au.LiveBonds), 4*ch.Amount)
 	}
 }

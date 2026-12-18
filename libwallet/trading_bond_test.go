@@ -529,20 +529,3 @@ func TestBondEdges(t *testing.T) {
 		t.Errorf("tier 2: cap %v %v, want 4 bonds of 1000 for each tier, 8000", form, err)
 	}
 }
-
-// TestFoundAccountRenewal: a first bond that finds the account paid turns
-// renewal on in the coin picked, with the cap, whatever coin discovery left.
-func TestFoundAccountRenewal(t *testing.T) {
-	x := bondExchange()
-	x.Auth.TargetTier, x.Auth.BondAssetID = 0, btc.BipID // as discovery leaves them
-	st := bondStatus(x, dex.Simnet, fundsOf)
-	form, err := renewalForm(st, st.Choice("VAR"))
-	if err != nil || form.TargetTier == nil || form.BondAssetID == nil || form.MaxBondedAmt == nil {
-		t.Fatalf("found: %+v, %v", form, err)
-	}
-	x.Auth.TargetTier, x.Auth.BondAssetID, x.Auth.MaxBondedAmt = *form.TargetTier, *form.BondAssetID, *form.MaxBondedAmt
-	st = bondStatus(x, dex.Simnet, fundsOf)
-	if st.TargetTier != 1 || st.Coin != "VAR" || st.MaxBonded != 4*10e8 {
-		t.Errorf("after the form: tier %d in %s, cap %d; want renewal on in VAR, 4 bonds", st.TargetTier, st.Coin, st.MaxBonded)
-	}
-}
