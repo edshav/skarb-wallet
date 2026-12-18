@@ -128,13 +128,92 @@ type renewals struct {
 	forms []*core.BondOptionsForm
 }
 
-func (r *renewals) AccountExport([]byte, string) (*core.Account, []*db.Bond, error) {
-	return &core.Account{}, r.bonds, nil
-}
-
 func (r *renewals) UpdateBondOptions(form *core.BondOptionsForm) error {
 	r.forms = append(r.forms, form)
 	return nil
+}
+
+// finder is core for discover: the server is out of reach for the first
+// outOfReach adds of the view-only record, then back.
+type finder struct {
+	renewals
+	outOfReach, adds, tries int
+	record, found           bool
+	early                   int // discoveries run with no record
+}
+
+func (f *finder) WalletState(uint32) *core.WalletState {
+	return &core.WalletState{Running: true, Synced: true}
+}
+
+func (f *finder) Exchange(string) (*core.Exchange, error) {
+	if !f.record {
+		return nil, errors.New("unknown DEX")
+	}
+	return &core.Exchange{ViewOnly: true}, nil
+}
+
+func (f *finder) AddDEX([]byte, string, any) error {
+	if f.adds++; f.adds <= f.outOfReach {
+		return errors.New("server out of reach")
+	}
+	f.record = true
+	return nil
+}
+
+func (f *finder) DiscoverAccount(string, []byte, any) (*core.Exchange, bool, error) {
+	f.tries++
+	if !f.record {
+		f.early++
+		return nil, false, errors.New("server out of reach")
+	}
+	// The found account's bonds; core's database may hold a skipped key's too.
+	return &core.Exchange{Auth: core.ExchangeAuth{LiveBonds: f.bonds}}, f.found, nil
+}
+
+// TestDiscoverWaitsForRecord: with the server out of reach, discovery adds
+// the view-only record again before each try and runs only once core holds
+// it, once the server is back: on a connection of its own, discovery would
+// drop a suspended account's bond the record keeps.
+func TestDiscoverWaitsForRecord(t *testing.T) {
+	retry := discoverRetry
+	discoverRetry = time.Millisecond
+	t.Cleanup(func() { discoverRetry = retry })
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	for _, found := range []bool{false, true} {
+		f := &finder{outOfReach: 3, found: found, renewals: renewals{bonds: []*db.Bond{{AssetID: ltc.BipID, LockTime: 100}}}}
+		if err := mgr.params.DB.Delete(appConfigBucketName, tradingDiscoveredKey); err != nil && !errors.Is(err, storm.ErrNotFound) {
+			t.Fatal(err)
+		}
+		// No core runs, so a loop that never adds the record would not end.
+		done := make(chan error, 1)
+		go func() { done <- mgr.discover(f, nil, nil) }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("found %v: discovery still retrying after 10s: %d adds, %d discoveries", found, f.adds, f.tries)
+		}
+		if f.early != 0 || f.adds != 4 || f.tries != 1 {
+			t.Errorf("found %v, server out of reach for 3 adds, then back: %d adds, %d discoveries, %d with no record; want 4, 1, 0", found, f.adds, f.tries, f.early)
+		}
+		// The record the loop added is view-only: an account found on it gets
+		// renewal on.
+		if found != (len(f.forms) == 1) || found && *f.forms[0].BondAssetID != ltc.BipID {
+			t.Errorf("found %v: renewal set %d times, want once in LTC, the found account's bond coin", found, len(f.forms))
+		}
+		var discovered bool
+		if err := mgr.params.DB.Get(appConfigBucketName, tradingDiscoveredKey, &discovered); err != nil || !discovered {
+			t.Errorf("found %v: discovery's return: %v, %v; want it stored", found, discovered, err)
+		}
+	}
 }
 
 // TestRenewalOn: renewal goes on, at tier 1, in the asset of the account's
@@ -142,12 +221,12 @@ func (r *renewals) UpdateBondOptions(form *core.BondOptionsForm) error {
 // of the seed, gets none, as discovery leaves the bond asset BTC's.
 func TestRenewalOn(t *testing.T) {
 	r := &renewals{bonds: []*db.Bond{{AssetID: ltc.BipID, LockTime: 100}}}
-	renewalOn(r, nil, "host")
+	renewalOn(r, r.bonds, "host")
 	if len(r.forms) != 1 || *r.forms[0].BondAssetID != ltc.BipID || *r.forms[0].TargetTier != 1 || r.forms[0].Host != "host" {
 		t.Errorf("renewal for an LTC bond: %+v", r.forms)
 	}
 	r = &renewals{bonds: []*db.Bond{{AssetID: mon.BipID, LockTime: 100}, {AssetID: account.PrepaidBondID, LockTime: 200}}}
-	renewalOn(r, nil, "host")
+	renewalOn(r, r.bonds, "host")
 	if len(r.forms) != 1 || *r.forms[0].BondAssetID != mon.BipID || *r.forms[0].TargetTier != 1 {
 		t.Errorf("renewal for a VAR bond and a later prepaid one: %+v", r.forms)
 	}
@@ -156,7 +235,7 @@ func TestRenewalOn(t *testing.T) {
 		"keyless only": {{AssetID: ltc.BipID, LockTime: 100, KeyIndex: math.MaxUint32}},
 	} {
 		r := &renewals{bonds: bonds}
-		renewalOn(r, nil, "host")
+		renewalOn(r, r.bonds, "host")
 		if len(r.forms) != 0 {
 			t.Errorf("%s: renewal turned on: tier %d in %d", what, *r.forms[0].TargetTier, *r.forms[0].BondAssetID)
 		}

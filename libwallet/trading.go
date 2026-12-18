@@ -350,7 +350,7 @@ func (mgr *AssetsManager) TurnOnTrading(walletID int, spendingPass, startupPass 
 // account found where core held none gets renewal on, as a first bond sets
 // it: discovery leaves the target tier at 0; an account core held keeps its
 // own. Its return is stored, for a start to finish one cut short.
-func (mgr *AssetsManager) discover(c *core.Core, appPW []byte, progress func(TradingProgress)) error {
+func (mgr *AssetsManager) discover(c accountFinder, appPW []byte, progress func(TradingProgress)) error {
 	if err := waitSyncs(c.WalletState, progress, mgr.coreDone(), time.Second); err != nil {
 		return err
 	}
@@ -363,10 +363,16 @@ func (mgr *AssetsManager) discover(c *core.Core, appPW []byte, progress func(Tra
 	var found bool
 	// Retried, as the turn-on lock refuses a reset, delete or switch only
 	// until discovery returns: with the server out of reach it waits, as
-	// does a start's, until core stops.
+	// does a start's, until core stops. Each try runs only once core holds
+	// the host's record, the view-only one added again if missing: discovery
+	// on a connection of its own drops a suspended account's bond it skips,
+	// which the record keeps.
 	for {
-		if _, found, err = c.DiscoverAccount(host, appPW, nil); err == nil {
-			break
+		addViewOnly(c, host)
+		if _, err = c.Exchange(host); err == nil {
+			if x, found, err = c.DiscoverAccount(host, appPW, nil); err == nil {
+				break
+			}
 		}
 		log.Errorf("Restoring the VARDEX account, retrying in %v: %v", discoverRetry, err)
 		select {
@@ -378,8 +384,11 @@ func (mgr *AssetsManager) discover(c *core.Core, appPW []byte, progress func(Tra
 	if found && !held {
 		// shortcut: a stop between the discovery and this leaves renewal
 		// off, as a later start finds the account held; the Bond screen's
-		// renewal switch turns it on.
-		renewalOn(c, appPW, host)
+		// renewal switch turns it on. The live bonds discovery lists for the
+		// account, which a found one holds: core's database, and its expired
+		// list, can also hold the bonds of a key it skipped, whose coin is not
+		// this account's.
+		renewalOn(c, x.Auth.LiveBonds, host)
 	}
 	if err := mgr.params.DB.Set(appConfigBucketName, tradingDiscoveredKey, true); err != nil {
 		return fmt.Errorf("marking the VARDEX account restored: %w", err)
@@ -390,20 +399,22 @@ func (mgr *AssetsManager) discover(c *core.Core, appPW []byte, progress func(Tra
 // discoverRetry is how long a failed discovery waits to try again.
 var discoverRetry = 30 * time.Second
 
+// accountFinder is core's part discover uses.
+type accountFinder interface {
+	bondRenewer
+	viewOnlyAdder
+	WalletState(assetID uint32) *core.WalletState
+	DiscoverAccount(dexAddr string, appPW []byte, certI any) (*core.Exchange, bool, error)
+}
+
 // bondRenewer is core's part renewalOn uses.
 type bondRenewer interface {
-	AccountExport(pw []byte, host string) (*core.Account, []*db.Bond, error)
 	UpdateBondOptions(form *core.BondOptionsForm) error
 }
 
 // renewalOn sets a discovered account's target tier to 1 in the asset of its
 // bond; a failure is only logged: the bonds found are kept either way.
-func renewalOn(c bondRenewer, appPW []byte, host string) {
-	_, bonds, err := c.AccountExport(appPW, host)
-	if err != nil {
-		log.Errorf("Reading the restored VARDEX account's bonds: %v", err)
-		return
-	}
+func renewalOn(c bondRenewer, bonds []*db.Bond, host string) {
 	// Discovery leaves the account's bond asset 0, which is BTC's.
 	assetID, ok := bondAssetToRenew(bonds)
 	if !ok {
@@ -573,8 +584,9 @@ func (mgr *AssetsManager) serverConfig(c *core.Core, host string) (*core.Exchang
 // holds none, so Markets has pairs and prices before a first bond. Core keeps
 // it through restarts, and a bond or a discovered account makes it the
 // account's. Core stores nothing when the server is out of reach, so a
-// failure is only logged: the next start tries again.
-func addViewOnly(c *core.Core, host string) {
+// failure is only logged: the next start, and each discovery try, tries
+// again.
+func addViewOnly(c viewOnlyAdder, host string) {
 	if _, err := c.Exchange(host); err == nil {
 		return
 	}
@@ -582,6 +594,12 @@ func addViewOnly(c *core.Core, host string) {
 	if err := c.AddDEX(nil, host, nil); err != nil {
 		log.Errorf("Adding the view-only connection to the VARDEX server: %v", err)
 	}
+}
+
+// viewOnlyAdder is core's part addViewOnly uses.
+type viewOnlyAdder interface {
+	Exchange(host string) (*core.Exchange, error)
+	AddDEX(appPW []byte, dexAddr string, certI any) error
 }
 
 // logStages logs each stage of a turn-on or a start as it begins, once for a

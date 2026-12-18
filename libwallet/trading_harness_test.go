@@ -139,13 +139,24 @@ func turnOnHarness(t *testing.T, mgr *AssetsManager, w *dcr.Asset) *tradingHarne
 	t.Helper()
 	var stagesMu sync.Mutex
 	var stages []string
+	var recordErr error // core's record at the first sync report
 	err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup, func(p TradingProgress) {
 		stagesMu.Lock()
+		defer stagesMu.Unlock()
+		if p.Stage == TradingStageSync && !slices.Contains(stages, TradingStageSync) {
+			mgr.dex.mu.Lock()
+			c := mgr.dex.core
+			mgr.dex.mu.Unlock()
+			_, recordErr = c.Exchange(vardexHosts[utils.Simulation])
+		}
 		stages = append(stages, p.Stage)
-		stagesMu.Unlock()
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Markets has pairs and prices while the wallets sync.
+	if recordErr != nil {
+		t.Errorf("turn-on: no VARDEX record while the wallets synced: %v", recordErr)
 	}
 	// The turn-on reports core's login as the start does.
 	stagesMu.Lock()
@@ -581,7 +592,9 @@ func TestViewOnlyConnection(t *testing.T) {
 		t.Helper()
 		waitFor(t, what+": the view-only connection", time.Minute, func() bool {
 			x, err := h.core.Exchange(host)
-			return err == nil && x.ViewOnly && x.AcctID == "" && x.ConnectionStatus == comms.Connected && x.Markets["var_btc"] != nil
+			// No AcctID check: a discovery that finds no account leaves the
+			// key it tried on the record, view-only, until core restarts.
+			return err == nil && x.ViewOnly && x.ConnectionStatus == comms.Connected && x.Markets["var_btc"] != nil
 		})
 	}
 	viewOnly(h, "turned on")
