@@ -3,6 +3,7 @@
 package libwallet
 
 import (
+	"math"
 	"strings"
 	"time"
 
@@ -143,6 +144,8 @@ func bondStatus(x *core.Exchange, net dex.Network, funds func(uint32) (*core.Wal
 // renew in: that coin's own, or every bond at a's amount, whichever is more;
 // and held, the coin's own. Core gives no amount for the pending ones, so those
 // count at a's. Every strength is the server's word, a prepaid bond's only that.
+// A bond core found no key of is not counted as the coin's own: a server can
+// name any bond on chain as the account's, at its real amount.
 func bonded(x *core.Exchange, a *core.BondAsset) (count, held uint64) {
 	// shortcut: a pending bond made before the server lowered its amount
 	// counts low, so the cap can leave renewal no room until it is refunded;
@@ -150,12 +153,12 @@ func bonded(x *core.Exchange, a *core.BondAsset) (count, held uint64) {
 	pending := uint64(x.Auth.PendingStrength) * a.Amt
 	own, all := pending, pending+uint64(x.Auth.LiveStrength)*a.Amt
 	for _, b := range x.Auth.LiveBonds {
-		if b.AssetID == a.ID {
+		if b.AssetID == a.ID && b.KeyIndex != math.MaxUint32 {
 			own += b.Amount
 		}
 	}
 	for _, b := range x.Auth.ExpiredBonds {
-		if b.AssetID == a.ID {
+		if b.AssetID == a.ID && b.KeyIndex != math.MaxUint32 {
 			own += b.Amount
 		}
 		strength := uint64(b.Strength)
