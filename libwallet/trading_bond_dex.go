@@ -238,13 +238,28 @@ func (mgr *AssetsManager) PostFirstBond(symbol string, atoms uint64, startupPass
 	if c == nil {
 		return ErrTradingNotRunning
 	}
-	_, err = c.PostBond(&core.PostBondForm{
+	res, err := c.PostBond(&core.PostBondForm{
 		Addr:    vardexHosts[mgr.NetType()],
 		AppPass: []byte(startupPass),
 		Asset:   &id,
 		Bond:    atoms,
 	})
-	return bondRefusal(err)
+	if err != nil || res == nil || res.BondID != "" {
+		return bondRefusal(err)
+	}
+	// PostBond's own discovery found the account paid: it posted no bond, left
+	// renewal off and the bond coin as the server reported none, BTC's ID 0.
+	// Renewal goes on in the coin picked, as for an account Skarb's discovery
+	// finds; core is logged in, as discovery is.
+	st, ch, err := mgr.bondChoice(symbol, atoms)
+	if err != nil {
+		return err
+	}
+	form, err := renewalForm(st, ch)
+	if err != nil {
+		return err
+	}
+	return mgr.updateBondOptions(form)
 }
 
 // firstBondRefusal checks a first bond against the account's status. The
