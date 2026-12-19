@@ -364,6 +364,7 @@ func TestBondCap(t *testing.T) {
 	// A bond core found no key of may be anyone's that the server names: its
 	// real amount does not lift the cap either.
 	x.Auth.LiveBonds = append(x.Auth.LiveBonds, &db.Bond{AssetID: mon.BipID, Amount: 1e12, Strength: 1, KeyIndex: math.MaxUint32})
+	x.Auth.ExpiredBonds = append(x.Auth.ExpiredBonds, &db.Bond{AssetID: mon.BipID, Amount: 1e12, Strength: 1, KeyIndex: math.MaxUint32})
 	st, c = choice("VAR")
 	if f, err := bondCoinForm(st, c); err != nil || c.Held != 22e8 || *f.MaxBondedAmt != 22e8+3*2e8 {
 		t.Errorf("renewal in VAR with a bond of no key of ours: held %d, form %+v, %v, want the cap without it", c.Held, f, err)
