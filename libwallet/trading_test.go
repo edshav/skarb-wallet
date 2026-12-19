@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -227,15 +228,26 @@ func storedAccount(t *testing.T, spend, startup string, ai *db.AccountInfo, disa
 func TestTurnOnDisabledAccount(t *testing.T) {
 	const spend, startup = "spending pass", "startup pass"
 	mgr, w := storedAccount(t, spend, startup, dbtest.RandomAccountInfo(), true)
-	if err := mgr.TurnOnTrading(w.GetWalletID(), spend, startup, nil); err != nil {
-		t.Fatalf("turn-on with a disabled account: %v", err)
-	}
-	c := mgr.dex.core
-	if mgr.TradingWalletID() != w.GetWalletID() || c == nil || c.WalletState(mon.BipID) == nil {
-		t.Fatalf("turn-on with a disabled account: trading wallet %d, want %d with a VAR wallet in core", mgr.TradingWalletID(), w.GetWalletID())
-	}
-	if x, err := c.Exchange(vardexHosts[utils.Simulation]); err != nil || !x.Disabled {
-		t.Errorf("after the turn-on: account %+v, %v; want it still disabled", x, err)
+	// The turn-on ends in discovery's wait for the VAR wallet's sync, which a
+	// wallet with no network never ends: the test stops core there.
+	var reached sync.Once
+	err := mgr.TurnOnTrading(w.GetWalletID(), spend, startup, func(p TradingProgress) {
+		if p.Stage != TradingStageSync {
+			return
+		}
+		reached.Do(func() {
+			c := mgr.dex.core
+			if mgr.TradingWalletID() != w.GetWalletID() || c.WalletState(mon.BipID) == nil {
+				t.Errorf("turn-on with a disabled account: trading wallet %d, want %d with a VAR wallet in core", mgr.TradingWalletID(), w.GetWalletID())
+			}
+			if x, err := c.Exchange(vardexHosts[utils.Simulation]); err != nil || !x.Disabled {
+				t.Errorf("turn-on with a disabled account: account %+v, %v; want it still disabled", x, err)
+			}
+			go mgr.stopCore(false)
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "stopped while its wallets synced") {
+		t.Fatalf("turn-on with a disabled account: %v; want it to reach the wait for the syncs", err)
 	}
 }
 
@@ -262,6 +274,11 @@ func TestViewOnlyServerOutOfReach(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	// A turn-on that finished: a start's discovery would hold the turn-on
+	// lock, which refuses the reset check.
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingDiscoveredKey, true); err != nil {
 		t.Fatal(err)
 	}
 	mgr.stopCore(false)
@@ -873,6 +890,10 @@ func TestResetTrading(t *testing.T) {
 	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
 		t.Fatal(err)
 	}
+	// A turn-on that finished: its discovery returned, so no start resumes it.
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingDiscoveredKey, true); err != nil {
+		t.Fatal(err)
+	}
 	mgr.stopCore(false)
 	// After a start that went on without trading: no login, so no bond check.
 	if err := mgr.ResetTrading(startup); !errors.Is(err, ErrTradingNotRunning) {
@@ -1014,7 +1035,7 @@ func TestResetTrading(t *testing.T) {
 }
 
 // TestStartTradingOff checks a start with trading off: no DEX client, no DEX
-// data.
+// data, the turn-on lock free, also after a start that fails.
 func TestStartTradingOff(t *testing.T) {
 	dir := t.TempDir()
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
@@ -1031,6 +1052,22 @@ func TestStartTradingOff(t *testing.T) {
 	if mgr.dex.core != nil {
 		t.Error("core running with trading off")
 	}
+	if !mgr.dex.turnOn.TryLock() {
+		t.Error("the turn-on lock held after a start with trading off")
+	}
+	mgr.dex.turnOn.Unlock() // freed either way: the cleanup's Shutdown waits for it
+
+	// A trading wallet no longer there: the start fails and frees the lock.
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, 999); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.StartTrading("any", nil); !errors.Is(err, ErrTradingWalletUnusable) {
+		t.Errorf("a start with the trading wallet gone: %v, want %v", err, ErrTradingWalletUnusable)
+	}
+	if !mgr.dex.turnOn.TryLock() {
+		t.Error("the turn-on lock held after a failed start")
+	}
+	mgr.dex.turnOn.Unlock()
 }
 
 // TestStartupPassphraseGuards checks the startup passphrase while it is the
@@ -2018,6 +2055,10 @@ func TestBrokenNativeWallet(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	// A turn-on that finished: its discovery returned, so no start resumes it.
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingDiscoveredKey, true); err != nil {
 		t.Fatal(err)
 	}
 	mgr.stopCore(false)
