@@ -187,10 +187,11 @@ func TestExtraBondKeepsTrading(t *testing.T) {
 	}
 }
 
-// TestFirstBondFindsAccount: a first bond from the seed of an account already
-// paid, in a profile whose core holds only the view-only record, posts no
-// bond: core's own lookup finds the account, and renewal goes on in the coin
-// picked, with the cap, the found bond kept.
+// TestFirstBondFindsAccount: two profiles on one seed, both turned on before
+// the account has a bond, so each core holds the view-only record. The first
+// posts the first bond; the second's first bond then posts none, as core's own
+// lookup finds the account paid, and renewal goes on in the coin picked, with
+// the cap, the found bond kept.
 func TestFirstBondFindsAccount(t *testing.T) {
 	firstBond := func(mgr *AssetsManager) *BondChoice {
 		t.Helper()
@@ -211,22 +212,10 @@ func TestFirstBondFindsAccount(t *testing.T) {
 		return ch
 	}
 	h := newTradingHarness(t)
-	h.fund(t, 3, 0)
-	firstBond(h.mgr)
-	waitFor(t, "the server to hold the bond", 3*time.Minute, func() bool {
-		if st, err := h.mgr.TradingBondStatus(); err == nil && len(st.Live) > 0 {
-			return true
-		}
-		mineAll(t)
-		time.Sleep(2 * time.Second)
-		return false
-	})
 	seed, err := h.w.DecryptSeed(hSpend)
 	if err != nil {
 		t.Fatal(err)
 	}
-	shutdown(h.mgr)
-
 	mgr := newHarnessManager(t)
 	a, err := mgr.RestoreDCRWallet("restored", seed, hSpend, sharedW.WordSeed33, sharedW.PassphraseTypePass)
 	if err != nil {
@@ -245,6 +234,16 @@ func TestFirstBondFindsAccount(t *testing.T) {
 	waitFor(t, "the restored DEX VAR wallet's sync", 2*time.Minute, func() bool {
 		s := r.core.WalletState(mon.BipID)
 		return s != nil && s.Synced
+	})
+	h.fund(t, 3, 0)
+	firstBond(h.mgr)
+	waitFor(t, "the server to hold the bond", 3*time.Minute, func() bool {
+		if st, err := h.mgr.TradingBondStatus(); err == nil && len(st.Live) > 0 {
+			return true
+		}
+		mineAll(t)
+		time.Sleep(2 * time.Second)
+		return false
 	})
 	r.fund(t, 3, 0)
 	ch := firstBond(mgr)
