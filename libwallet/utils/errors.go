@@ -30,6 +30,7 @@ const (
 	ErrCoinInUse                    = "coin_in_use"
 	ErrTradingAccountTickets        = "trading_account_tickets"
 	ErrTradingNotRunning            = "trading_not_running"
+	ErrTradingTurningOn             = "trading_turning_on"
 	ErrTradingNoBondReserve         = "trading_no_bond_reserve"
 	ErrTradingNoServer              = "trading_no_server"
 	ErrTradingSendOver              = "trading_send_over" // followed by ":" and the available atoms

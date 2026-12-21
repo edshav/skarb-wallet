@@ -779,7 +779,7 @@ func tradingAccount(w *dcr.Asset, spendingPass string) (uint32, error) {
 // passphrase, trading on or off; the trading wallet also gets it as the
 // password the DEX client stores for its VAR wallet, which needs the startup
 // passphrase. If a step fails, the steps before it are undone, so the wallet
-// is as it was.
+// is as it was. A turn-on running refuses it with ErrTradingTurningOn.
 func (mgr *AssetsManager) ChangeSpendingPassphrase(walletID int, oldPass, newPass, startupPass string, passType int32) (err error) {
 	asset := mgr.WalletWithID(walletID)
 	if asset == nil {
@@ -789,9 +789,12 @@ func (mgr *AssetsManager) ChangeSpendingPassphrase(walletID int, oldPass, newPas
 	if !ok {
 		return asset.ChangePrivatePassphraseForWallet(oldPass, newPass, passType)
 	}
-	// The turn-on first: one waits for the syncs until core stops, and
-	// Shutdown stops core only once no change holds passChange.
-	mgr.dex.turnOn.Lock()
+	// Not waited for: a turn-on may wait for a first sync or the server for
+	// hours. Taken first, as Shutdown stops core, which ends a turn-on, only
+	// once no change holds passChange.
+	if !mgr.dex.turnOn.TryLock() {
+		return ErrTradingTurningOn
+	}
 	defer mgr.dex.turnOn.Unlock()
 	mgr.passChange.Lock()
 	defer mgr.passChange.Unlock()

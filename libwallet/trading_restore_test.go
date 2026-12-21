@@ -321,10 +321,10 @@ func TestKeptTradingAccount(t *testing.T) {
 	}
 }
 
-// TestPassChangeWaitsFirst: a spending passphrase change waiting for a
-// turn-on (a discovery may wait for the syncs as long as core runs) holds
-// nothing Shutdown waits on before it stops core, which ends the turn-on.
-func TestPassChangeWaitsFirst(t *testing.T) {
+// TestPassChangeDuringTurnOn: a turn-on, whose discovery may wait for the
+// syncs as long as core runs, refuses a spending passphrase change at once;
+// the passphrase stays, and the change works after the turn-on.
+func TestPassChangeDuringTurnOn(t *testing.T) {
 	const spend = "spending pass"
 	dir := t.TempDir()
 	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
@@ -336,21 +336,26 @@ func TestPassChangeWaitsFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	change := func() error {
+		return mgr.ChangeSpendingPassphrase(a.GetWalletID(), spend, "new pass", "", sharedW.PassphraseTypePass)
+	}
 	mgr.dex.turnOn.Lock()
 	done := make(chan error, 1)
-	go func() {
-		done <- mgr.ChangeSpendingPassphrase(a.GetWalletID(), spend, "new pass", "", sharedW.PassphraseTypePass)
-	}()
-	time.Sleep(200 * time.Millisecond) // the change reaches its wait
-	free := mgr.passChange.TryLock()
-	if free {
-		mgr.passChange.Unlock()
+	go func() { done <- change() }()
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		err = errors.New("still waiting for the turn-on")
 	}
 	mgr.dex.turnOn.Unlock()
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrTradingTurningOn) {
+		t.Fatalf("a change during a turn-on: %v, want ErrTradingTurningOn", err)
 	}
-	if !free {
-		t.Error("a passphrase change waiting for the turn-on holds what Shutdown waits on")
+	if err := a.UnlockWallet(spend); err != nil {
+		t.Fatalf("the refused change left another passphrase: %v", err)
+	}
+	a.LockWallet()
+	if err := change(); err != nil {
+		t.Fatalf("a change after the turn-on: %v", err)
 	}
 }
