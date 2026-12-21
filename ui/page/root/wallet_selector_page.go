@@ -149,7 +149,7 @@ func (pg *WalletSelectorPage) OnNavigatedTo() {
 				log.Errorf("Unsupported asset type: %s", assetType)
 				break
 			}
-			rate := pg.AssetsManager.RateSource.GetTicker(marketValue, true)
+			rate := pg.AssetsManager.RateSource.GetTicker(marketValue)
 			if rate == nil || rate.LastTradePrice <= 0 {
 				continue
 			}
@@ -402,10 +402,10 @@ func (pg *WalletSelectorPage) dropdownTitleLayout(gtx C, asset libutils.AssetTyp
 								return components.LayoutBalanceWithStateSemiBold(gtx, pg.Load, pg.assetsBalance[asset].String())
 							}),
 							layout.Rigid(func(gtx C) D {
-								usdBalance := ""
-								if pg.AssetsManager.ExchangeRateFetchingEnabled() {
-									usdBalance = utils.FormatAsUSDString(pg.Printer, pg.assetsTotalUSDBalance[asset])
+								if !pg.AssetsManager.ExchangeRateFetchingEnabled() {
+									return D{}
 								}
+								usdBalance := utils.FormatAsUSDString(pg.Printer, pg.assetsTotalUSDBalance[asset])
 								return components.LayoutBalanceWithStateUSD(gtx, pg.Load, usdBalance)
 							}),
 						)

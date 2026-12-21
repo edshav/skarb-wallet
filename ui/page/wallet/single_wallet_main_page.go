@@ -383,7 +383,7 @@ func (swmp *SingleWalletMasterPage) fetchExchangeRate() {
 		return
 	}
 
-	rate := swmp.AssetsManager.RateSource.GetTicker(market, false)
+	rate := swmp.AssetsManager.RateSource.GetTicker(market)
 	if rate == nil || rate.LastTradePrice <= 0 {
 		return
 	}

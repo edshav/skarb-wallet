@@ -54,8 +54,8 @@ type AssetsManager struct {
 	chainsParams utils.ChainsParams
 
 	rateMutex  sync.Mutex
-	RateSource rateSourceStub // Phase-1 stub; FX rate fetching removed.
-	Politeia   politeiaStub   // Phase-1 stub; governance removed.
+	RateSource rateSource
+	Politeia   politeiaStub // Phase-1 stub; governance removed.
 
 	// walletsMu guards the Assets.DCR.Wallets map: wallet create/restore
 	// run on background goroutines while the UI (and the per-second
@@ -173,6 +173,9 @@ func NewAssetsManager(rootDir, logDir string, netType utils.NetworkType) (*Asset
 	log.Infof("Loaded %d wallets", mgr.LoadedWalletsCount())
 
 	mgr.listenForShutdown()
+	if netType == utils.Mainnet && mgr.TradingAvailable() {
+		mgr.startRates()
+	}
 	mgr.NeedMigrate = needMigrate
 	return mgr, nil
 }
