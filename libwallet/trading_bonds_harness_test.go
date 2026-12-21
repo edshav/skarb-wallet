@@ -67,10 +67,11 @@ func (h *tradingHarness) bonds(t *testing.T) []*db.Bond {
 // coin, renewal on with that coin (target tier 1): the bond cases run with
 // a VAR, a BTC and an LTC bond, side by side.
 type bondCase struct {
-	h      *tradingHarness
-	sym    string // as the refusal names it
-	amt    uint64
-	posted []string // the bonds core held once the server held this one
+	h        *tradingHarness
+	sym      string // as the refusal names it
+	amt      uint64
+	posted   []string  // the bonds core held once the server held this one
+	postedAt time.Time // when the bond was posted
 }
 
 // postBondCases starts a Skarb for each of VAR, BTC and LTC, posts each one's
@@ -97,6 +98,7 @@ func postBondCases(t *testing.T) []*bondCase {
 	}
 	for i, id := range []uint32{mon.BipID, btc.BipID, ltc.BipID} {
 		c, maintain := cases[i], true
+		c.postedAt = time.Now()
 		if _, err := c.h.core.PostBond(&core.PostBondForm{Addr: host, AppPass: []byte(hStartup), Asset: &id, Bond: c.amt, MaintainTier: &maintain}); err != nil {
 			t.Fatalf("%s bond: %v", c.sym, err)
 		}
