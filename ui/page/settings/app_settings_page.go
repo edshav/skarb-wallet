@@ -65,7 +65,6 @@ type AppSettingsPage struct {
 	transactionNotification *cryptomaterial.Switch
 	backButton              cryptomaterial.IconButton
 	infoButton              cryptomaterial.IconButton
-	networkInfoButton       cryptomaterial.IconButton
 	logLevel                *cryptomaterial.Clickable
 	viewLog                 *cryptomaterial.Clickable
 	wipeNetState            *cryptomaterial.Clickable
@@ -74,12 +73,12 @@ type AppSettingsPage struct {
 	copyDEXSeed             cryptomaterial.Button
 	dexSeed                 dex.Bytes
 
+	showUSDValue  *cryptomaterial.Switch
 	governanceAPI *cryptomaterial.Switch
 	exchangeAPI   *cryptomaterial.Switch
 	feeRateAPI    *cryptomaterial.Switch
 	vspAPI        *cryptomaterial.Switch
 	updateAPI     *cryptomaterial.Switch
-	privacyActive *cryptomaterial.Switch
 
 	isDarkModeOn      bool
 	isStartupPassword bool
@@ -104,12 +103,12 @@ func NewAppSettingsPage(l *load.Load) *AppSettingsPage {
 
 		startupPassword:         l.Theme.Switch(),
 		transactionNotification: l.Theme.Switch(),
+		showUSDValue:            l.Theme.Switch(),
 		governanceAPI:           l.Theme.Switch(),
 		exchangeAPI:             l.Theme.Switch(),
 		feeRateAPI:              l.Theme.Switch(),
 		vspAPI:                  l.Theme.Switch(),
 		updateAPI:               l.Theme.Switch(),
-		privacyActive:           l.Theme.Switch(),
 
 		changeStartupPass: l.Theme.NewClickable(false),
 		network:           l.Theme.NewClickable(false),
@@ -126,7 +125,6 @@ func NewAppSettingsPage(l *load.Load) *AppSettingsPage {
 		copyDEXSeed:       l.Theme.Button(values.String(values.StrCopy)),
 	}
 
-	_, pg.networkInfoButton = components.SubpageHeaderButtons(l)
 	_, pg.infoButton = components.SubpageHeaderButtons(l)
 	pg.backButton = components.GetBackButton(l)
 	pg.isDarkModeOn = pg.AssetsManager.IsDarkModeOn()
@@ -146,23 +144,6 @@ func NewAppSettingsPage(l *load.Load) *AppSettingsPage {
 // Part of the load.Page interface.
 func (pg *AppSettingsPage) OnNavigatedTo() {
 	pg.updateSettingOptions()
-	pg.ListenForRateWarningMsgChange()
-}
-
-// ListenForRateWarningMsgChange is a no-op; rate-source warnings were dropped
-// with libwallet/ext in v1. Reinstate when FX rate fetching is rebuilt.
-func (pg *AppSettingsPage) ListenForRateWarningMsgChange() {}
-
-// Show warning about fetch exchange rate setting
-// when exchange is changed due to unable to fetch rate
-func (pg *AppSettingsPage) showAutoChangeRateSourceNotice(warnMsg string) {
-	lowStorageModal := modal.NewWarningModal(pg.Load, values.String(values.StrFetchRateWarningTitle),
-		func(_ bool, _ *modal.InfoModal) bool {
-			return true
-		}).
-		Body(warnMsg).
-		SetPositiveButtonText(values.String(values.StrOK))
-	pg.ParentWindow().ShowModal(lowStorageModal)
 }
 
 // Layout draws the page UI components into the provided C
@@ -220,9 +201,12 @@ func (pg *AppSettingsPage) pageContentLayout(gtx C) D {
 	// Skarb v1: only the sections that map to actually-implemented features.
 	// networkSettings() (FX rates / DEX / governance / VSP toggles) and
 	// dexSettings() are DCRDEX-specific and intentionally hidden — bring them
-	// back when those features are reintroduced.
+	// back when those features are reintroduced. networkPrivacy() is the one
+	// network row that stops its request; the privacy master switch, which
+	// networkSettings() had on its title, is gone.
 	pageContent := []func(gtx C) D{
 		pg.general(),
+		pg.networkPrivacy(),
 		pg.security(),
 		pg.info(),
 		pg.debug(),
@@ -270,16 +254,6 @@ func (pg *AppSettingsPage) wrapSection(gtx C, title string, body layout.Widget) 
 											txt.Font.Weight = font.SemiBold
 											return txt.Layout(gtx)
 										}),
-										layout.Rigid(func(gtx C) D {
-											return layout.Center.Layout(gtx, func(gtx C) D {
-												if title == values.String(values.StrPrivacySettings) {
-													pg.networkInfoButton.Inset = layout.UniformInset(values.MarginPadding0)
-													pg.networkInfoButton.Size = values.MarginPaddingTransform(pg.Load.IsMobileView(), values.MarginPadding20)
-													return pg.networkInfoButton.Layout(gtx)
-												}
-												return D{}
-											})
-										}),
 									)
 								})
 							}),
@@ -301,8 +275,6 @@ func (pg *AppSettingsPage) wrapSection(gtx C, title string, body layout.Widget) 
 											return appearanceIcon.LayoutTransform(gtx, pg.Load.IsMobileView(), values.MarginPadding20)
 										})
 									})
-								case values.String(values.StrPrivacySettings):
-									return layout.E.Layout(gtx, pg.privacyActive.Layout)
 								default:
 									return D{}
 								}
@@ -343,6 +315,14 @@ func (pg *AppSettingsPage) general() layout.Widget {
 					return pg.subSectionSwitch(gtx, values.String(values.StrTxNotification), pg.transactionNotification)
 				}),
 			)
+		})
+	}
+}
+
+func (pg *AppSettingsPage) networkPrivacy() layout.Widget {
+	return func(gtx C) D {
+		return pg.wrapSection(gtx, values.String(values.StrPrivacySettings), func(gtx C) D {
+			return pg.subSectionSwitch(gtx, values.String(values.StrShowUSDValue), pg.showUSDValue)
 		})
 	}
 }
@@ -677,6 +657,9 @@ func (pg *AppSettingsPage) HandleUserInteractions(gtx C) {
 	if pg.transactionNotification.Changed(gtx) {
 		pg.AssetsManager.SetTransactionsNotifications(pg.transactionNotification.IsChecked())
 	}
+	if pg.showUSDValue.Changed(gtx) {
+		pg.AssetsManager.SetShowUSDValue(pg.showUSDValue.IsChecked())
+	}
 	if pg.governanceAPI.Changed(gtx) {
 		pg.AssetsManager.SetHTTPAPIPrivacyMode(libutils.GovernanceHTTPAPI, pg.governanceAPI.IsChecked())
 	}
@@ -693,24 +676,10 @@ func (pg *AppSettingsPage) HandleUserInteractions(gtx C) {
 		pg.AssetsManager.SetHTTPAPIPrivacyMode(libutils.UpdateAPI, pg.updateAPI.IsChecked())
 	}
 
-	if pg.privacyActive.Changed(gtx) {
-		pg.AssetsManager.SetPrivacyMode(pg.privacyActive.IsChecked())
-		pg.updatePrivacySettings()
-	}
-
 	if pg.infoButton.Button.Clicked(gtx) {
 		info := modal.NewCustomModal(pg.Load).
 			SetContentAlignment(layout.Center, layout.Center, layout.Center).
 			Body(values.String(values.StrStartupPasswordInfo)).
-			PositiveButtonWidth(values.MarginPadding100)
-		pg.ParentWindow().ShowModal(info)
-	}
-
-	if pg.networkInfoButton.Button.Clicked(gtx) {
-		info := modal.NewCustomModal(pg.Load).
-			SetContentAlignment(layout.Center, layout.Center, layout.Center).
-			Title(values.String(values.StrPrivacyModeInfo)).
-			Body(values.String(values.StrPrivacyModeInfoDesc)).
 			PositiveButtonWidth(values.MarginPadding100)
 		pg.ParentWindow().ShowModal(info)
 	}
@@ -988,9 +957,8 @@ func (pg *AppSettingsPage) updateSettingOptions() {
 }
 
 func (pg *AppSettingsPage) updatePrivacySettings() {
-	privacyOn := pg.AssetsManager.IsPrivacyModeOn()
-	pg.setInitialSwitchStatus(pg.privacyActive, privacyOn)
-	if !privacyOn {
+	pg.setInitialSwitchStatus(pg.showUSDValue, pg.AssetsManager.ShowUSDValue())
+	if !pg.AssetsManager.IsPrivacyModeOn() {
 		pg.setInitialSwitchStatus(pg.transactionNotification, pg.AssetsManager.IsTransactionNotificationsOn())
 		pg.setInitialSwitchStatus(pg.governanceAPI, pg.AssetsManager.IsHTTPAPIPrivacyModeOff(libutils.GovernanceHTTPAPI))
 		pg.setInitialSwitchStatus(pg.exchangeAPI, pg.AssetsManager.IsHTTPAPIPrivacyModeOff(libutils.ExchangeHTTPAPI))
@@ -1009,8 +977,6 @@ func (pg *AppSettingsPage) updatePrivacySettings() {
 // Part of the load.Page interface.
 func (pg *AppSettingsPage) OnNavigatedFrom() {
 	utils.ZeroBytes(pg.dexSeed)
-	// remove fetch exchange rate warning msg listener
-	pg.AssetsManager.RateSource.RemoveWarningMsgListener(AppSettingsPageID)
 }
 
 func (pg *AppSettingsPage) setInitialSwitchStatus(switchComponent *cryptomaterial.Switch, isChecked bool) {

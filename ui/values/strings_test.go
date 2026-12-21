@@ -145,6 +145,7 @@ func TestTradingStringsLocalized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	used["StrShowUSDValue"] = true // the trading screens' switch, in Settings
 	if !used["StrResetTradingData"] || !used["StrTradingResetWait"] {
 		t.Fatalf("found %d trading keys, not the screens' own: the file scan is broken", len(used))
 	}

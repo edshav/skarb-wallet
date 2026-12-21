@@ -630,7 +630,7 @@ func (pg *Page) fetchExchangeRate() {
 		return
 	}
 
-	rate := pg.AssetsManager.RateSource.GetTicker(market, false) // okay to fetch latest rate, this is a goroutine
+	rate := pg.AssetsManager.RateSource.GetTicker(market)
 	if rate == nil || rate.LastTradePrice <= 0 {
 		pg.isFetchingExchangeRate = false
 		return
