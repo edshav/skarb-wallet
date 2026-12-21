@@ -36,6 +36,9 @@ func TranslateErr(errStr string) string {
 	case utils.ErrTradingNotRunning:
 		return String(StrTradingNotRunningSend)
 
+	case utils.ErrTradingTurningOn:
+		return String(StrTradingResetWait)
+
 	case utils.ErrTradingNoBondReserve:
 		return String(StrTradingNoBondReserve)
 	case utils.ErrTradingNoServer:

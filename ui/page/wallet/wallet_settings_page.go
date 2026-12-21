@@ -446,7 +446,7 @@ func (pg *SettingsPage) changeSpendingPasswordModal() {
 			err := pg.AssetsManager.ChangeSpendingPassphrase(pg.wallet.GetWalletID(), currentPassword,
 				newPassword, startupPassword, sharedW.PassphraseTypePass)
 			if err != nil {
-				m.SetError(err.Error())
+				m.SetError(values.TranslateErr(err.Error()))
 				return false
 			}
 
