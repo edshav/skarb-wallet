@@ -3,8 +3,10 @@ package dcr
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/big"
 	"runtime/trace"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -149,10 +151,17 @@ func (asset *Asset) TicketPrice() (*TicketPriceResponse, error) {
 	return resp, nil
 }
 
+// A failed VSP fee of a ticket buyer's ticket is asked about this often, and
+// keeps the wallet unlocked at most this long.
+const (
+	vspFeeCheckInterval = time.Minute
+	vspFeeHoldLimit     = 24 * time.Hour
+)
+
 // holdUnlock counts work that needs the wallet unlocked (a send, a ticket
-// purchase, a ticket buyer run) until release is called. The last release
-// locks the wallet if unlockHeld had unlocked it, so work that ends does not
-// lock the wallet under other work.
+// purchase, a ticket buyer run, its VSP fee not paid yet) until release is
+// called. The last release locks the wallet if unlockHeld had unlocked it, so
+// work that ends does not lock the wallet under other work.
 func (asset *Asset) holdUnlock() (release func()) {
 	asset.unlockHoldMu.Lock()
 	defer asset.unlockHoldMu.Unlock()
@@ -198,6 +207,84 @@ func (asset *Asset) LockWallet() {
 	defer asset.unlockHoldMu.Unlock()
 	asset.heldUnlock = false
 	asset.Wallet.LockWallet()
+}
+
+// holdUnlockWhile holds the wallet unlocked while needed reports true, asked
+// at once and then at every interval, for at most limit. It does not wait, and
+// ends early if it finds the wallet locked or closed.
+func (asset *Asset) holdUnlockWhile(needed func(context.Context) bool, every, limit time.Duration) {
+	release := asset.holdUnlock()
+	ctx, cancel := asset.ShutdownContextWithCancel()
+	// Round drops the monotonic clock, which stops while the computer sleeps.
+	end := time.Now().Add(limit).Round(0)
+	go func() {
+		defer release()
+		defer cancel()
+		ctx, cancel := context.WithDeadline(ctx, end) // for a needed that takes long
+		defer cancel()
+		waiting := false
+		for ctx.Err() == nil && asset.WalletOpened() && !asset.IsLocked() && time.Now().Before(end) && needed(ctx) {
+			if !waiting {
+				waiting = true
+				log.Infof("[%d] A VSP fee is unpaid: the wallet stays unlocked for at most %v", asset.ID, limit)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(every):
+			}
+		}
+		if waiting {
+			log.Infof("[%d] No longer keeping the wallet unlocked for VSP fees", asset.ID)
+		}
+	}()
+}
+
+// holdForVSPFees keeps the wallet unlocked while the VSP fee of one of the
+// tickets a ticket buyer run bought is unpaid: the wallet's fee jobs retry it,
+// and can sign only while it is unlocked. No other ticket's fee counts.
+func (asset *Asset) holdForVSPFees(bought []chainhash.Hash) {
+	asset.holdUnlockWhile(func(ctx context.Context) bool {
+		return asset.vspFeeUnpaid(ctx, bought)
+	}, vspFeeCheckInterval, vspFeeHoldLimit)
+}
+
+// vspFeeUnpaid reports whether one of the tickets that the wallet still pays a
+// VSP fee for has a fee its VSP does not have, or its VSP does not answer.
+func (asset *Asset) vspFeeUnpaid(ctx context.Context, tickets []chainhash.Hash) bool {
+	asset.vspMu.RLock()
+	clients := slices.Collect(maps.Values(asset.vspClients))
+	asset.vspMu.RUnlock()
+	for _, client := range clients {
+		for _, ticket := range client.TrackedTickets() {
+			if !slices.Contains(tickets, ticket.TicketHash) {
+				continue
+			}
+			status, err := client.TicketStatus(ctx,
+				vspd.TicketStatusRequest{TicketHash: ticket.TicketHash.String()}, ticket.CommitmentAddr)
+			if err != nil {
+				log.Debugf("[%d] VSP fee status of ticket %v: %v", asset.ID, ticket.TicketHash, err)
+				return true
+			}
+			if !vspHasFee(status.FeeTxStatus, status.FeeTxHash, ticket.FeeHash) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// vspHasFee reports whether a VSP that answers with status and vspHash has the
+// fee tx feeHash of the wallet's fee job. After "error" the job still has its
+// tx if the VSP took it, and nothing waits for that one. A refused fee leaves
+// no tx.
+func vspHasFee(status, vspHash string, feeHash chainhash.Hash) bool {
+	switch status {
+	case "received", "broadcast", "confirmed":
+		return true
+	case "error":
+		return vspHash == feeHash.String()
+	}
+	return false
 }
 
 // PurchaseTickets purchases tickets from the asset.
@@ -769,6 +856,7 @@ func (asset *Asset) StartTicketBuyer(passphrase string) error {
 	release := asset.holdUnlock() // the run's own
 	go func() {
 		defer release()
+		defer func() { asset.holdForVSPFees(cfg.bought) }()
 		log.Infof("[%d] Running ticket buyer", asset.ID)
 		if err := asset.RecoverUnregisteredVSPTickets(); err != nil {
 			log.Warnf("[%d] Recover unregistered VSP tickets: %v", asset.ID, err)
@@ -979,6 +1067,7 @@ func (asset *Asset) buyTickets(ctx context.Context, passphrase string, sdiff dcr
 	if tix != nil {
 		for _, hash := range tix.TicketHashes {
 			log.Infof("[%d] Purchased ticket %v at stake difficulty %v", asset.ID, hash, sdiff)
+			cfg.bought = append(cfg.bought, *hash)
 		}
 	}
 

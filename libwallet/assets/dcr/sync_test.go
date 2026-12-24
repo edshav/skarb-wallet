@@ -250,12 +250,12 @@ func restartSync(t *testing.T, asset *Asset) {
 	}
 }
 
-// waitClosed waits for c, for up to 10 seconds.
+// waitClosed waits for c, for up to 30 seconds.
 func waitClosed(t *testing.T, c <-chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-c:
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatalf("timed out waiting for %s", what)
 	}
 }

@@ -1,6 +1,7 @@
 package dcr
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -10,11 +11,14 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	vspd "github.com/decred/vspd/types/v3"
 
+	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
+	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
 	"github.com/monetarium/skarb-wallet/libwallet/utils"
 )
 
@@ -31,7 +35,8 @@ func newBuyerAsset(t *testing.T) *Asset {
 		buf := make([]byte, 1<<20)
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 			stacks := string(buf[:runtime.Stack(buf, true)])
-			if !strings.Contains(stacks, "(*Asset).UnlockWallet") && !strings.Contains(stacks, "(*Asset).StartTicketBuyer") {
+			if !strings.Contains(stacks, "(*Asset).UnlockWallet") && !strings.Contains(stacks, "(*Asset).StartTicketBuyer") &&
+				!strings.Contains(stacks, "(*Asset).holdUnlockWhile") {
 				return
 			}
 		}
@@ -286,6 +291,131 @@ func TestTicketBuyerStartedTwice(t *testing.T) {
 	}
 }
 
+// TestHoldUnlockWhile: work that ends leaves the wallet unlocked while a VSP
+// fee is unpaid, and it is locked once the fee is paid or the limit is over.
+func TestHoldUnlockWhile(t *testing.T) {
+	// start unlocks the wallet for work that ends with the fee unpaid.
+	start := func(t *testing.T, limit time.Duration) (*Asset, *atomic.Bool) {
+		asset := newBuyerAsset(t)
+		unpaid := new(atomic.Bool)
+		unpaid.Store(true)
+		release := asset.holdUnlock()
+		if err := asset.unlockHeld(buyerPass); err != nil {
+			t.Fatal(err)
+		}
+		asset.holdUnlockWhile(func(context.Context) bool { return unpaid.Load() }, 10*time.Millisecond, limit)
+		release()
+		return asset, unpaid
+	}
+	t.Run("paid", func(t *testing.T) {
+		asset, unpaid := start(t, time.Hour)
+		time.Sleep(200 * time.Millisecond)
+		if asset.IsLocked() {
+			t.Fatal("wallet locked with the fee unpaid")
+		}
+		unpaid.Store(false)
+		if !lockedSoon(asset) {
+			t.Error("wallet left unlocked after the fee was paid")
+		}
+	})
+	t.Run("never paid", func(t *testing.T) {
+		asset, _ := start(t, 500*time.Millisecond)
+		if asset.IsLocked() {
+			t.Fatal("wallet locked before the limit")
+		}
+		if !lockedSoon(asset) {
+			t.Error("wallet left unlocked after the limit")
+		}
+	})
+	t.Run("no answer", func(t *testing.T) {
+		asset := newBuyerAsset(t)
+		release := asset.holdUnlock()
+		if err := asset.unlockHeld(buyerPass); err != nil {
+			t.Fatal(err)
+		}
+		asset.holdUnlockWhile(func(ctx context.Context) bool { <-ctx.Done(); return true }, 10*time.Millisecond, 500*time.Millisecond)
+		release()
+		if !lockedSoon(asset) {
+			t.Error("wallet left unlocked after the limit by a VSP that does not answer")
+		}
+	})
+	t.Run("locked meanwhile", func(t *testing.T) {
+		asset, unpaid := start(t, time.Hour)
+		asset.LockWallet()
+		if !asset.IsLocked() {
+			t.Fatal("the lock waits for the fee")
+		}
+		if err := asset.UnlockWallet(buyerPass); err != nil { // by the user
+			t.Fatal(err)
+		}
+		unpaid.Store(false)
+		waitHolds(t, asset, 0)
+		if asset.IsLocked() {
+			t.Error("the fee's hold locked a wallet the user unlocked")
+		}
+	})
+	t.Run("a lock ends it", func(t *testing.T) {
+		asset, _ := start(t, time.Hour)
+		asset.LockWallet()
+		waitHolds(t, asset, 0)
+	})
+	t.Run("other work", func(t *testing.T) {
+		asset, unpaid := start(t, time.Hour)
+		addr, err := asset.CurrentAddress(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pass := range []string{buyerPass, "wrong pass"} {
+			good := pass == buyerPass
+			if _, err := asset.SignMessage(pass, addr, "text"); (err == nil) != good {
+				t.Errorf("message signed with %q: %v", pass, err)
+			}
+			if _, err := asset.CreateNewAccount("account of "+pass, pass); (err == nil) != good {
+				t.Errorf("account created with %q: %v", pass, err)
+			}
+			// As a send does.
+			if err := asset.unlockHeldWith(asset.Wallet.UnlockWallet, pass); (err == nil) != good {
+				t.Errorf("unlocked with %q: %v", pass, err)
+			}
+			if asset.IsLocked() {
+				t.Fatalf("work with %q locked the wallet under the fee's hold", pass)
+			}
+		}
+		unpaid.Store(false)
+		if !lockedSoon(asset) {
+			t.Fatal("wallet left unlocked after the fee was paid")
+		}
+		waitHolds(t, asset, 0)
+		if _, err := asset.SignMessage(buyerPass, addr, "text"); err != nil || !asset.IsLocked() {
+			t.Errorf("message signed on a locked wallet: %v, locked again: %v", err, asset.IsLocked())
+		}
+		if _, err := asset.CreateNewAccount("another", buyerPass); err != nil || !asset.IsLocked() {
+			t.Errorf("account created on a locked wallet: %v, locked again: %v", err, asset.IsLocked())
+		}
+	})
+	t.Run("passphrase change", func(t *testing.T) {
+		asset, unpaid := start(t, time.Hour)
+		if err := asset.ChangePrivatePassphraseForWallet(buyerPass, "new pass", sharedW.PassphraseTypePass); err != nil {
+			t.Fatal(err)
+		}
+		unpaid.Store(false)
+		if !lockedSoon(asset) {
+			t.Error("wallet left unlocked after a passphrase change")
+		}
+	})
+	t.Run("closed", func(t *testing.T) {
+		asset, _ := start(t, time.Hour)
+		done := make(chan struct{})
+		go func() { asset.Shutdown(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("closing the wallet waits for the fee")
+		}
+		waitHolds(t, asset, 0)
+	})
+}
+
 // TestUnlockHeld: work takes the right passphrase of an unlocked wallet, with
 // spaces around it or with no stored seed to check it against, and leaves the
 // wallet unlocked if the user had unlocked it.
@@ -315,4 +445,78 @@ func TestUnlockHeld(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestVSPHasFee(t *testing.T) {
+	paid := chainhash.Hash{1}
+	for _, tc := range []struct {
+		status string
+		job    chainhash.Hash
+		want   bool
+	}{
+		{"none", paid, false},
+		{"received", paid, true},
+		{"broadcast", paid, true},
+		{"confirmed", paid, true},
+		{"error", paid, true},
+		{"error", chainhash.Hash{}, false}, // refused at payfee
+		{"", paid, false},
+	} {
+		if got := vspHasFee(tc.status, paid.String(), tc.job); got != tc.want {
+			t.Errorf("status %q, job's fee tx %v: got %v, want %v", tc.status, tc.job, got, tc.want)
+		}
+	}
+}
+
+// TestSyncEndsDuringHold: a sync canceled while a VSP fee keeps the wallet
+// unlocked, or while other work unlocks it, ends soon and leaves it locked.
+func TestSyncEndsDuringHold(t *testing.T) {
+	// cancel cancels a running sync that ends as SpvSync's does.
+	cancel := func(t *testing.T, asset *Asset) {
+		t.Helper()
+		syncRunning(asset)
+		asset.syncData.mu.Lock()
+		asset.syncData.cancelSync = sync.OnceFunc(func() { go asset.resetSyncData() })
+		asset.syncData.mu.Unlock()
+		waitClosed(t, cancelSync(asset), "CancelSync")
+	}
+	t.Run("fee unpaid", func(t *testing.T) {
+		asset := newBuyerAsset(t)
+		release := asset.holdUnlock()
+		if err := asset.unlockHeld(buyerPass); err != nil {
+			t.Fatal(err)
+		}
+		asset.holdUnlockWhile(func(context.Context) bool { return true }, 10*time.Millisecond, time.Hour)
+		release()
+		if asset.IsLocked() {
+			t.Fatal("wallet locked with the fee unpaid")
+		}
+		cancel(t, asset)
+		if !asset.IsLocked() {
+			t.Error("wallet left unlocked after the sync ended")
+		}
+		waitHolds(t, asset, 0)
+	})
+	t.Run("unlocks in progress", func(t *testing.T) {
+		asset := newBuyerAsset(t)
+		var work sync.WaitGroup
+		for range 4 {
+			work.Go(func() {
+				for range 5 {
+					release := asset.holdUnlock()
+					if err := asset.unlockHeld(buyerPass); err != nil {
+						t.Error(err)
+					}
+					release()
+				}
+			})
+		}
+		for range 3 {
+			cancel(t, asset)
+		}
+		work.Wait()
+		if !asset.IsLocked() {
+			t.Error("wallet left unlocked after the work ended")
+		}
+	})
 }

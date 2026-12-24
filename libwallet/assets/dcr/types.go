@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	vspd "github.com/decred/vspd/types/v2"
+	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
 	"github.com/monetarium/monetarium-node/dcrutil"
 	"github.com/monetarium/monetarium-wallet/wallet"
 	"github.com/monetarium/monetarium-wallet/wallet/udb"
@@ -92,6 +93,8 @@ type TicketBuyerConfig struct {
 	// VspClient is the live VSP client used by the auto ticket buyer; it is
 	// populated at runtime (not persisted) in PurchaseTickets.
 	VspClient *wallet.VSPClient
+
+	bought []chainhash.Hash // the tickets of the run this config was read for
 }
 
 // VSPFeeStatus represents the current fee status of a ticket.
