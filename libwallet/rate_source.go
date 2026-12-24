@@ -15,6 +15,8 @@ const (
 	rateRefresh = time.Hour
 	rateRetry   = 5 * time.Minute // after a failed refresh
 	rateTimeout = 30 * time.Second
+	// rateExpiry: one failed refresh is let pass.
+	rateExpiry = 2 * time.Hour
 	// rateReplyLimit: the reply unpacked to 1.7 MB in December 2026.
 	rateReplyLimit = 4 << 20
 	// rateMax is above any price a coin here can have.
@@ -142,4 +144,22 @@ func (mgr *AssetsManager) ShowUSDValue() bool {
 // SetShowUSDValue turns the trading screens' USD figures on or off.
 func (mgr *AssetsManager) SetShowUSDValue(show bool) {
 	mgr.SaveAppConfigValue(hideUSDValueKey, !show)
+}
+
+// TradingUSDRate is the coin's USD rate for the trading screens, 0 with none
+// or an old one. show is false with "Show USD value" off and off mainnet,
+// whose prices the rates are.
+func (mgr *AssetsManager) TradingUSDRate(symbol string) (rate float64, show bool) {
+	return mgr.usdRate(symbol, time.Now())
+}
+
+func (mgr *AssetsManager) usdRate(symbol string, now time.Time) (rate float64, show bool) {
+	if mgr.NetType() != utils.Mainnet || !mgr.ShowUSDValue() {
+		return 0, false
+	}
+	t := mgr.RateSource.GetTicker(values.NewMarket(symbol, "USDT"))
+	if t == nil || now.Round(0).Sub(t.Fetched).Abs() > rateExpiry {
+		return 0, true
+	}
+	return t.LastTradePrice, true
 }

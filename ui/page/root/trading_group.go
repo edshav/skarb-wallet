@@ -30,6 +30,13 @@ func (hp *HomePage) tradingGroup() []layout.FlexChild {
 			return layout.Inset{Left: unit.Dp(10)}.Layout(gtx, label.Layout)
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			color := hp.Theme.Color.GrayText1
+			if hp.marketsOpen() {
+				color = hp.Theme.Color.Primary
+			}
+			return hp.navRow(gtx, hp.coinClick(values.StrMarkets, ""), values.String(values.StrMarkets), color)
+		}),
 	}
 	page := hp.currentCoinPage()
 	for _, coin := range hp.tradingCoins() {
@@ -86,9 +93,16 @@ func (hp *HomePage) coinClick(coin, tab string) *cryptomaterial.Clickable {
 // handleTradingClicks opens a coin's page, on Info from its row.
 func (hp *HomePage) handleTradingClicks(gtx layout.Context) {
 	// The group gone (trading off, as after the unopened wallet's removal),
-	// a coin page left showing would say trading is not running.
-	if hp.currentCoinPage() != nil && !walletpage.TradingGroupShown(hp.AssetsManager, hp.tradingWalletID) {
+	// a page of it left showing would say trading is not running.
+	if hp.tradingPageOpen() && !walletpage.TradingGroupShown(hp.AssetsManager, hp.tradingWalletID) {
 		hp.showOverview()
+	}
+	if hp.coinClick(values.StrMarkets, "").Clicked(gtx) {
+		hp.drawerOpen = false
+		hp.selectedWalletID = -1
+		if !hp.marketsOpen() {
+			hp.Display(trading.NewMarketsPage(hp.Load))
+		}
 	}
 	for _, coin := range hp.tradingCoins() {
 		for _, tab := range append([]string{""}, trading.CoinTabs...) {
@@ -104,15 +118,24 @@ func (hp *HomePage) handleTradingClicks(gtx layout.Context) {
 	}
 }
 
+func (hp *HomePage) marketsOpen() bool {
+	_, ok := hp.CurrentPage().(*trading.MarketsPage)
+	return ok
+}
+
+// tradingPageOpen reports whether a page of the Trading group shows.
+func (hp *HomePage) tradingPageOpen() bool { return hp.marketsOpen() || hp.currentCoinPage() != nil }
+
 func (hp *HomePage) currentCoinPage() *trading.CoinPage {
 	p, _ := hp.CurrentPage().(*trading.CoinPage)
 	return p
 }
 
 // overviewSelected: Overview is the open page when no wallet is (walletID
-// -1) and no coin page is either, which also leaves walletID at -1.
-func overviewSelected(walletID int, coinOpen bool) bool {
-	return walletID < 0 && !coinOpen
+// -1) and no page of the Trading group is either, which also leaves walletID
+// at -1.
+func overviewSelected(walletID int, tradingOpen bool) bool {
+	return walletID < 0 && !tradingOpen
 }
 
 // openCoin shows coin's page on tab.
