@@ -121,6 +121,11 @@ func (asset *Asset) IndexTransactions() error {
 	asset.dbMutex.Lock()
 	defer asset.dbMutex.Unlock()
 
+	// Again: an unload holds the same mutex.
+	if !asset.WalletOpened() {
+		return utils.ErrDCRNotInitialized
+	}
+
 	ctx, _ := asset.ShutdownContextWithCancel()
 
 	var totalIndex int32

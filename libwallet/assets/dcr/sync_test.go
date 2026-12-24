@@ -452,3 +452,32 @@ func TestSyncLost(t *testing.T) {
 		t.Error("the wallet reads as synced after it lost its sync")
 	}
 }
+
+// TestIndexTransactionsUnloaded: an index pass that waited for an unload does
+// not go on to the unloaded wallet.
+func TestIndexTransactionsUnloaded(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	// The unload and the pass queue on it, in this order as long as each gets
+	// there within its half second.
+	asset.dbMutex.Lock()
+	unloaded, indexed := make(chan struct{}), make(chan any, 1)
+	go func() {
+		asset.Shutdown()
+		close(unloaded)
+	}()
+	time.Sleep(500 * time.Millisecond)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				indexed <- r
+			}
+		}()
+		indexed <- asset.IndexTransactions()
+	}()
+	time.Sleep(500 * time.Millisecond)
+	asset.dbMutex.Unlock()
+	<-unloaded
+	if got := <-indexed; got != error(utils.ErrDCRNotInitialized) {
+		t.Errorf("index pass on an unloaded wallet: %v, want %v", got, utils.ErrDCRNotInitialized)
+	}
+}
