@@ -583,27 +583,35 @@ func TestSyncFlagsRead(t *testing.T) {
 }
 
 // TestSpvSyncDuringUnload: a sync whose start is under way when the wallet is
-// unloaded is refused.
+// unloaded is refused. The lock held below stops the start: at its first look
+// at the sync, or, held for reading, at the step that makes the sync running.
 func TestSpvSyncDuringUnload(t *testing.T) {
-	asset, _ := newTestAsset(t, "pass")
-	// The lock held below stops the start after its first look at the wallet,
-	// and would stop the shutdown's own cancel too.
-	asset.SetNetworkCancelCallback(func() {})
-	asset.syncData.mu.Lock()
-	started := make(chan any, 1)
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				started <- r
+	for _, reading := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reading=%v", reading), func(t *testing.T) {
+			asset, _ := newTestAsset(t, "pass")
+			// The lock would stop the shutdown's own cancel too.
+			asset.SetNetworkCancelCallback(func() {})
+			lock, unlock := asset.syncData.mu.Lock, asset.syncData.mu.Unlock
+			if reading {
+				lock, unlock = asset.syncData.mu.RLock, asset.syncData.mu.RUnlock
 			}
-		}()
-		started <- asset.SpvSync()
-	}()
-	time.Sleep(500 * time.Millisecond)
-	asset.Shutdown()
-	asset.syncData.mu.Unlock()
-	if got := <-started; got != error(utils.ErrDCRNotInitialized) {
-		t.Errorf("a sync started on an unloaded wallet: %v, want %v", got, utils.ErrDCRNotInitialized)
+			lock()
+			started := make(chan any, 1)
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						started <- r
+					}
+				}()
+				started <- asset.SpvSync()
+			}()
+			time.Sleep(500 * time.Millisecond)
+			asset.Shutdown()
+			unlock()
+			if got := <-started; got != error(utils.ErrDCRNotInitialized) {
+				t.Errorf("a sync started on an unloaded wallet: %v, want %v", got, utils.ErrDCRNotInitialized)
+			}
+		})
 	}
 }
 
