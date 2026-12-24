@@ -219,7 +219,8 @@ func lastPenalty(notes []*db.Notification) *Penalty {
 // for an account that turns out to exist: a second post, or an account core
 // found since the page read it. One core's own lookup finds paid gets renewal
 // on in the coin picked, with the cap: core then posts one bond of that coin
-// only if the bonds it found do not hold the tier.
+// only if the bonds it found do not hold the tier. A turn-on running, or one
+// cut short that a start finishes, refuses it with ErrTradingTurningOn.
 func (mgr *AssetsManager) PostFirstBond(symbol string, atoms uint64, startupPass string) error {
 	id, err := bondCoinID(symbol)
 	if err != nil {
@@ -229,6 +230,18 @@ func (mgr *AssetsManager) PostFirstBond(symbol string, atoms uint64, startupPass
 	// status read after the one before.
 	mgr.firstBond.Lock()
 	defer mgr.firstBond.Unlock()
+	// A turn-on looks the account up too, which must not run beside the post's
+	// own lookup. It does so only on a core it started under this lock, so none
+	// starts on c later, and the lock is not held through the post: a quit
+	// waits for it.
+	if !mgr.dex.turnOn.TryLock() {
+		return ErrTradingTurningOn
+	}
+	c := mgr.runningCore()
+	mgr.dex.turnOn.Unlock()
+	if c == nil {
+		return ErrTradingNotRunning
+	}
 	st, err := mgr.TradingBondStatus()
 	if err != nil {
 		return err
@@ -238,10 +251,6 @@ func (mgr *AssetsManager) PostFirstBond(symbol string, atoms uint64, startupPass
 	}
 	if err := firstBondRefusal(st, symbol, atoms); err != nil {
 		return err
-	}
-	c := mgr.runningCore()
-	if c == nil {
-		return ErrTradingNotRunning
 	}
 	res, err := c.PostBond(&core.PostBondForm{
 		Addr:    vardexHosts[mgr.NetType()],

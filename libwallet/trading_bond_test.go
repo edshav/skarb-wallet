@@ -5,6 +5,7 @@ package libwallet
 import (
 	"errors"
 	"math"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"decred.org/dcrdex/client/db"
 	"decred.org/dcrdex/dex"
 	"decred.org/dcrdex/server/account"
+	"github.com/monetarium/skarb-wallet/libwallet/utils"
 )
 
 // bondExchange is core's view of a server that takes bonds in VAR, BTC and
@@ -537,4 +539,28 @@ func TestBondEdges(t *testing.T) {
 	if err != nil || *form.MaxBondedAmt != 8000 {
 		t.Errorf("tier 2: cap %v %v, want 4 bonds of 1000 for each tier, 8000", form, err)
 	}
+}
+
+// TestFirstBondDuringTurnOn: a turn-on refuses a first bond at once; after it
+// the post goes on, and does not keep the turn-on lock.
+func TestFirstBondDuringTurnOn(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	mgr.dex.turnOn.Lock()
+	err = mgr.PostFirstBond("VAR", 1, "")
+	mgr.dex.turnOn.Unlock()
+	if !errors.Is(err, ErrTradingTurningOn) {
+		t.Errorf("a first bond during a turn-on: %v, want ErrTradingTurningOn", err)
+	}
+	if err := mgr.PostFirstBond("VAR", 1, ""); !errors.Is(err, ErrTradingNotRunning) {
+		t.Errorf("a first bond after the turn-on, trading not running: %v, want ErrTradingNotRunning", err)
+	}
+	if !mgr.dex.turnOn.TryLock() {
+		t.Fatal("the first bond kept the turn-on lock")
+	}
+	mgr.dex.turnOn.Unlock()
 }
