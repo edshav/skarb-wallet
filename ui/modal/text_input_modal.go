@@ -121,8 +121,10 @@ func (tm *TextInputModal) Handle(gtx C) {
 
 		tm.setLoading(true)
 		tm.SetError("")
+		// Read here: Text moves the editor's reader, which the next frame uses.
+		text := tm.textInput.Editor.Text()
 		go func() {
-			if tm.callback(tm.textInput.Editor.Text(), tm) {
+			if tm.callback(text, tm) {
 				tm.Dismiss()
 				return
 			}

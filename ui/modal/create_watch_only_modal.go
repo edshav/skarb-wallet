@@ -144,8 +144,10 @@ func (cm *CreateWatchOnlyModal) Handle(gtx C) {
 		}
 
 		cm.setLoading(true)
+		// Read here: Text moves the editor's reader, which the next frame uses.
+		name, pubKey := cm.walletName.Editor.Text(), cm.extendedPubKey.Editor.Text()
 		go func() {
-			if cm.callback(cm.walletName.Editor.Text(), cm.extendedPubKey.Editor.Text(), cm) {
+			if cm.callback(name, pubKey, cm) {
 				cm.Dismiss()
 				return
 			}

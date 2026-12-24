@@ -283,8 +283,10 @@ func (cm *CreatePasswordModal) Handle(gtx C) {
 		cm.errMu.Unlock()
 		cm.passwordEditor.SetError("")
 		cm.setLoading(true)
+		// Read here: Text moves the editor's reader, which the next frame uses.
+		name, password := cm.walletName.Editor.Text(), cm.passwordEditor.Editor.Text()
 		go func() {
-			if cm.positiveButtonClicked(cm.walletName.Editor.Text(), cm.passwordEditor.Editor.Text(), cm) {
+			if cm.positiveButtonClicked(name, password, cm) {
 				cm.Dismiss()
 				return
 			}
