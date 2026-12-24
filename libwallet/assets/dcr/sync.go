@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -349,6 +350,9 @@ func (asset *Asset) RestartSpvSync() error {
 	return asset.SpvSync()
 }
 
+// CancelSync cancels the running sync, if any, and returns once it has ended.
+// With none running it still waits for the tx listeners: a sync that has just
+// ended may have left one still reading the wallet.
 func (asset *Asset) CancelSync() {
 	// Both at once: the sync may end, and another start, while this waits.
 	asset.syncData.mu.RLock()
@@ -595,10 +599,16 @@ func (asset *Asset) DiscoverUsage(gapLimit uint32) error {
 // after txListenerStopTimeout is logged and left, rather than holding up the
 // shutdown.
 func (asset *Asset) waitTxListeners() {
-	asset.syncData.mu.Lock()
-	listeners := asset.syncData.txListenersDone
-	asset.syncData.txListenersDone = nil
-	asset.syncData.mu.Unlock()
+	asset.syncData.mu.RLock()
+	listeners := slices.Clone(asset.syncData.txListenersDone)
+	asset.syncData.mu.RUnlock()
+	// Dropped only after the wait: another cancel meanwhile waits for them too.
+	defer func() {
+		asset.syncData.mu.Lock()
+		asset.syncData.txListenersDone = slices.DeleteFunc(asset.syncData.txListenersDone,
+			func(done chan struct{}) bool { return slices.Contains(listeners, done) })
+		asset.syncData.mu.Unlock()
+	}()
 	timeout := time.After(txListenerStopTimeout)
 	for _, done := range listeners {
 		select {

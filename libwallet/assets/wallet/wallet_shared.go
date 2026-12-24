@@ -157,9 +157,7 @@ func (wallet *Wallet) Shutdown() {
 
 func (wallet *Wallet) shutdown() {
 	// Trigger shuttingDown signal to cancel all contexts created with
-	// `wallet.ShutdownContextWithCancel()`. Beside networkCancel, not well
-	// before it: once the sync has ended, SafelyCancelSync skips the wait for
-	// the tx listeners. That makes the skip rare, not impossible.
+	// `wallet.ShutdownContextWithCancel()`.
 	wallet.shuttingDown <- true
 
 	// Explicitly stop all network connectivity activities.

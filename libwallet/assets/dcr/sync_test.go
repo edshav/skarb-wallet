@@ -3,6 +3,7 @@ package dcr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -629,5 +630,60 @@ func TestRestartDuringDiscoverUsage(t *testing.T) {
 	defer asset.syncData.mu.RUnlock()
 	if asset.syncData.cancelSync == nil || asset.syncData.activeSyncData.addressDiscoveryCompletedOrCanceled == nil {
 		t.Error("an old discovery's end cleared a later sync's cancel or progress")
+	}
+}
+
+// TestCancelSyncKeepsLaterListener: a cancel forgets only the tx listeners it
+// waited for, not one a later sync started meanwhile.
+func TestCancelSyncKeepsLaterListener(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	syncRunning(asset)
+	release := pinTxListeners(t, asset, 1)
+	returned := cancelSync(asset)
+	time.Sleep(200 * time.Millisecond) // for the cancel to take its list
+	later := make(chan struct{})
+	close(later)
+	asset.syncData.mu.Lock()
+	asset.syncData.txListenersDone = append(asset.syncData.txListenersDone, later)
+	asset.syncData.mu.Unlock()
+	release()
+	waitClosed(t, returned, "CancelSync")
+	asset.syncData.mu.RLock()
+	defer asset.syncData.mu.RUnlock()
+	if n := len(asset.syncData.txListenersDone); n != 1 || asset.syncData.txListenersDone[0] != later {
+		t.Errorf("%d tx listeners left after the cancel, want the later sync's", n)
+	}
+}
+
+// TestShutdownWaitsForEndedSync: a shutdown waits for the tx listener of a
+// sync that ended before it, also when an earlier cancel is still waiting.
+func TestShutdownWaitsForEndedSync(t *testing.T) {
+	for _, canceling := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceling=%v", canceling), func(t *testing.T) {
+			asset, _ := newTestAsset(t, "pass")
+			syncRunning(asset)
+			release := pinTxListeners(t, asset, 1)
+			asset.resetSyncData()
+			if canceling {
+				cancelSync(asset)
+				time.Sleep(200 * time.Millisecond)
+			}
+			down := make(chan struct{})
+			go func() {
+				asset.Shutdown()
+				close(down)
+			}()
+			select {
+			case <-down:
+				t.Fatal("the wallet was unloaded under the sync's tx listener")
+			case <-time.After(time.Second):
+			}
+			release()
+			select {
+			case <-down:
+			case <-time.After(5 * time.Second): // under the 10-second give-up in waitTxListeners
+				t.Fatal("Shutdown did not return after the listener did")
+			}
+		})
 	}
 }

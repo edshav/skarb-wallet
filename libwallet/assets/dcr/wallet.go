@@ -152,7 +152,7 @@ func CreateNewWallet(pass *sharedW.AuthInfo, params *sharedW.InitParams) (shared
 		dbMutex:                           &dbMutex,
 	}
 
-	dcrWallet.SetNetworkCancelCallback(dcrWallet.SafelyCancelSync)
+	dcrWallet.SetNetworkCancelCallback(dcrWallet.CancelSync)
 
 	return dcrWallet, nil
 }
@@ -190,7 +190,7 @@ func CreateWatchOnlyWallet(walletName, extendedPublicKey string, params *sharedW
 		dbMutex:                           &dbMutex,
 	}
 
-	dcrWallet.SetNetworkCancelCallback(dcrWallet.SafelyCancelSync)
+	dcrWallet.SetNetworkCancelCallback(dcrWallet.CancelSync)
 
 	return dcrWallet, nil
 }
@@ -226,7 +226,7 @@ func RestoreWallet(seedMnemonic string, pass *sharedW.AuthInfo, params *sharedW.
 		dbMutex:                           &dbMutex,
 	}
 
-	dcrWallet.SetNetworkCancelCallback(dcrWallet.SafelyCancelSync)
+	dcrWallet.SetNetworkCancelCallback(dcrWallet.CancelSync)
 
 	return dcrWallet, nil
 }
@@ -273,7 +273,7 @@ func LoadExisting(w *sharedW.Wallet, params *sharedW.InitParams) (sharedW.Asset,
 		return nil, err
 	}
 
-	dcrWallet.SetNetworkCancelCallback(dcrWallet.SafelyCancelSync)
+	dcrWallet.SetNetworkCancelCallback(dcrWallet.CancelSync)
 
 	return dcrWallet, nil
 }
@@ -314,13 +314,6 @@ func (asset *Asset) AccountXPubMatches(account uint32, legacyXPub, slip044XPub s
 
 func (asset *Asset) Synced() bool {
 	return asset.synced
-}
-
-// SafelyCancelSync is used to controllably disable network activity.
-func (asset *Asset) SafelyCancelSync() {
-	if asset.IsConnectedToDecredNetwork() {
-		asset.CancelSync()
-	}
 }
 
 func (asset *Asset) IsConnectedToNetwork() bool {
