@@ -57,12 +57,9 @@ type Wallet struct {
 	// it back is almost impossible.
 	networkCancel func()
 
-	shuttingDown chan bool
 	// shutdownOnce: a wallet moved to the bad wallets is shut down then, and
-	// again by the manager's Shutdown from a list taken before the move; a
-	// second send on shuttingDown would block for good.
+	// again by the manager's Shutdown from a list taken before the move.
 	shutdownOnce sync.Once
-	isCancelDone chan struct{} // waits until life is canceled.
 	// life is the parent of every context ShutdownContextWithCancel returns.
 	life       context.Context
 	cancelLife context.CancelFunc
@@ -134,19 +131,8 @@ func (wallet *Wallet) prepare() (err error) {
 
 	wallet.walletDataDB = walletDb
 
-	// init the context that long running operations run under and start go
-	// routine to listen for shutdown signal
+	// init the context that long running operations run under
 	wallet.life, wallet.cancelLife = context.WithCancel(context.Background())
-	wallet.shuttingDown = make(chan bool)
-	wallet.isCancelDone = make(chan struct{})
-
-	go func() {
-		<-wallet.shuttingDown
-		wallet.cancelLife()
-
-		// Indicate completion of canceling all active contexts
-		wallet.isCancelDone <- struct{}{}
-	}()
 
 	return nil
 }
@@ -156,9 +142,9 @@ func (wallet *Wallet) Shutdown() {
 }
 
 func (wallet *Wallet) shutdown() {
-	// Trigger shuttingDown signal to cancel all contexts created with
-	// `wallet.ShutdownContextWithCancel()`.
-	wallet.shuttingDown <- true
+	// Cancel all contexts created with `wallet.ShutdownContextWithCancel()`.
+	// Before networkCancel: no sync may start once it has looked for one.
+	wallet.cancelLife()
 
 	// Explicitly stop all network connectivity activities.
 	if wallet.networkCancel != nil {
@@ -180,9 +166,6 @@ func (wallet *Wallet) shutdown() {
 			log.Errorf("tx db closed with error: %v", err)
 		}
 	}
-
-	// Ensure that all contexts are canceled.
-	<-wallet.isCancelDone
 
 	log.Infof("(%s) full network shutdown protocols completed.", wallet.Name)
 }

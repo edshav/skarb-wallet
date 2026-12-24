@@ -226,7 +226,9 @@ func (asset *Asset) SpvSync() error {
 	// instead of reporting the open failure. Since one bad wallet no longer
 	// aborts OpenWallets, callers can now reach this with an unopened wallet,
 	// so say so rather than crash.
-	if !asset.WalletOpened() {
+	// Read once: an unload meanwhile would leave a second read with nil.
+	dcrWallet := asset.Internal().DCR
+	if dcrWallet == nil {
 		return utils.ErrDCRNotInitialized
 	}
 
@@ -266,19 +268,27 @@ func (asset *Asset) SpvSync() error {
 	addrManager := addrmgr.New(asset.DataDir()) // TODO: be mindful of tor
 	lp := p2p.NewLocalPeer(asset.chainParams, addr, addrManager)
 
+	ctx, cancel := asset.ShutdownContextWithCancel()
+
 	// Set the node to only connect to remote peers whose advertised best block
 	// height is greater than the currently synced.
-	lp.RequirePeerHeight(asset.GetBestBlockHeight())
+	_, height := dcrWallet.MainChainTip(ctx)
+	lp.RequirePeerHeight(height)
 
-	syncer := spv.NewSyncer(asset.Internal().DCR, lp)
+	syncer := spv.NewSyncer(dcrWallet, lp)
 	syncer.SetNotifications(asset.spvSyncNotificationCallbacks())
 	if len(validPeerAddresses) > 0 {
 		syncer.SetPersistentPeers(validPeerAddresses)
 	}
 
-	ctx, cancel := asset.ShutdownContextWithCancel()
-
 	asset.syncData.mu.Lock()
+	// A shutdown cancels ctx before it takes this lock to look for a sync to
+	// end: it finds this one, or this one finds ctx canceled.
+	if ctx.Err() != nil {
+		asset.syncData.mu.Unlock()
+		cancel()
+		return utils.ErrDCRNotInitialized
+	}
 	// Again, with the lock held: another call may have started a sync since.
 	if asset.syncData.syncing || asset.syncData.synced {
 		asset.syncData.mu.Unlock()

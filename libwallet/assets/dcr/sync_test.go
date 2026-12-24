@@ -569,6 +569,45 @@ func TestSyncFlagsRead(t *testing.T) {
 	}
 }
 
+// TestSpvSyncDuringUnload: a sync whose start is under way when the wallet is
+// unloaded is refused.
+func TestSpvSyncDuringUnload(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	// The lock held below stops the start after its first look at the wallet,
+	// and would stop the shutdown's own cancel too.
+	asset.SetNetworkCancelCallback(func() {})
+	asset.syncData.mu.Lock()
+	started := make(chan any, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				started <- r
+			}
+		}()
+		started <- asset.SpvSync()
+	}()
+	time.Sleep(500 * time.Millisecond)
+	asset.Shutdown()
+	asset.syncData.mu.Unlock()
+	if got := <-started; got != error(utils.ErrDCRNotInitialized) {
+		t.Errorf("a sync started on an unloaded wallet: %v, want %v", got, utils.ErrDCRNotInitialized)
+	}
+}
+
+// TestShutdownCancelsBeforeSync: the wallet's contexts are canceled before the
+// shutdown looks for a sync to end, so none starts after that look.
+func TestShutdownCancelsBeforeSync(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	ctx, cancel := asset.ShutdownContextWithCancel()
+	defer cancel()
+	var err error
+	asset.SetNetworkCancelCallback(func() { err = ctx.Err() })
+	asset.Shutdown()
+	if err == nil {
+		t.Error("the shutdown looked for a sync with the wallet's contexts still running")
+	}
+}
+
 // headersStage waits until a real sync with no peers waits for headers, where
 // it stays, and clears the stage's start time, as the stages after it do.
 func headersStage(t *testing.T, asset *Asset) {
