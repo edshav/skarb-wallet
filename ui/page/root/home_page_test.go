@@ -1,6 +1,7 @@
 package root
 
 import (
+	"errors"
 	"testing"
 
 	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
@@ -88,4 +89,51 @@ func TestTurnSyncOn(t *testing.T) {
 	}
 	w := fakeWallet{connected: true, saved: map[string]any{}}
 	turnSyncOn(w, func(sharedW.Asset, load.NeedUnlockRestore) { t.Error("a running sync toggled") })
+}
+
+// syncWallet is a wallet whose sync start returns syncErr.
+type syncWallet struct {
+	sharedW.Asset
+	locked, connected bool
+	passErr, syncErr  error
+}
+
+func (w *syncWallet) IsLocked() bool             { return w.locked }
+func (w *syncWallet) IsConnectedToNetwork() bool { return w.connected }
+func (w *syncWallet) GetWalletName() string      { return "w" }
+func (w *syncWallet) LockWallet()                { w.locked = true }
+func (w *syncWallet) SpvSync() error             { return w.syncErr }
+func (w *syncWallet) UnlockWallet(string) error {
+	if w.passErr == nil {
+		w.locked = false
+	}
+	return w.passErr
+}
+
+// TestUnlockForSync: a wallet unlocked only to start its sync is locked again
+// if the sync does not start.
+func TestUnlockForSync(t *testing.T) {
+	failed := errors.New("failed")
+	for _, c := range []struct {
+		name       string
+		w          syncWallet
+		wantLocked bool
+	}{
+		{"sync refused", syncWallet{locked: true, syncErr: failed}, true},
+		{"sync started", syncWallet{locked: true}, false},
+		{"sync refused, unlocked before", syncWallet{syncErr: failed}, false},
+		{"another sync runs", syncWallet{locked: true, connected: true, syncErr: failed}, false},
+		{"wrong password", syncWallet{locked: true, passErr: failed}, true},
+	} {
+		start, err := unlockForSync(&c.w, "pass")
+		if err != c.w.passErr {
+			t.Errorf("%s: error %v, want %v", c.name, err, c.w.passErr)
+		}
+		if err == nil {
+			start()
+		}
+		if c.w.locked != c.wantLocked {
+			t.Errorf("%s: locked %v, want %v", c.name, c.w.locked, c.wantLocked)
+		}
+	}
 }

@@ -316,7 +316,8 @@ func (hp *HomePage) promptUnlockAndSync(wallet sharedW.Asset, unlock load.NeedUn
 		SetNegativeButtonText(values.String(values.StrCancel)).
 		SetPositiveButtonText(values.String(values.StrUnlock)).
 		SetPositiveButtonCallback(func(_, password string, m *modal.CreatePasswordModal) bool {
-			if err := wallet.UnlockWallet(password); err != nil {
+			start, err := unlockForSync(wallet, password)
+			if err != nil {
 				m.SetError(err.Error())
 				return false
 			}
@@ -324,10 +325,28 @@ func (hp *HomePage) promptUnlockAndSync(wallet sharedW.Asset, unlock load.NeedUn
 			if unlock != nil {
 				unlock(true)
 			}
-			hp.startSpv(wallet)
+			go start()
 			return true
 		})
 	hp.ParentWindow().ShowModal(pwModal)
+}
+
+// unlockForSync unlocks wallet and returns the start of its sync. If the sync
+// does not start, a wallet that was locked before is locked again, unless
+// another sync runs: its end locks the wallet.
+func unlockForSync(wallet sharedW.Asset, password string) (start func(), err error) {
+	wasLocked := wallet.IsLocked()
+	if err := wallet.UnlockWallet(password); err != nil {
+		return nil, err
+	}
+	return func() {
+		if err := wallet.SpvSync(); err != nil {
+			log.Errorf("SpvSync(%s): %v", wallet.GetWalletName(), err)
+			if wasLocked && !wallet.IsConnectedToNetwork() {
+				wallet.LockWallet()
+			}
+		}
+	}, nil
 }
 
 // startSpv launches SPV in the background and routes any error through the
