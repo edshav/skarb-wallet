@@ -286,7 +286,6 @@ func (asset *Asset) SpvSync() error {
 		return errors.New(utils.ErrSyncAlreadyInProgress)
 	}
 	asset.waitingForHeaders = true
-	asset.syncing = true
 	asset.syncData.restartSyncRequested = false
 	asset.syncData.syncing = true
 	asset.syncData.syncCtx = ctx
@@ -388,6 +387,8 @@ func (asset *Asset) CancelSync() {
 }
 
 func (asset *Asset) IsWaiting() bool {
+	asset.syncData.mu.RLock()
+	defer asset.syncData.mu.RUnlock()
 	return asset.waitingForHeaders
 }
 

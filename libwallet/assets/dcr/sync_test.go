@@ -526,6 +526,49 @@ func TestIndexTransactionsUnloaded(t *testing.T) {
 	}
 }
 
+// TestSyncFlagsRead: Synced and IsWaiting may be read at any time while a sync
+// starts, runs and ends. The race detector checks the reads.
+func TestSyncFlagsRead(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	stop := make(chan struct{})
+	var reader sync.WaitGroup
+	reader.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				asset.Synced()
+				asset.IsWaiting()
+			}
+		}
+	})
+	defer reader.Wait()
+	defer close(stop)
+
+	startSync(t, asset)
+	waitFor(t, "the headers stage", func() bool { return asset.CurrentSyncStage() == HeadersFetchSyncStage })
+	if !asset.IsWaiting() {
+		t.Error("a sync with no headers does not wait for them")
+	}
+	asset.fetchHeadersProgress(1, 0)
+	if asset.IsWaiting() {
+		t.Error("still waiting for headers past the wallet's best block")
+	}
+	asset.syncedWallet(true)
+	if !asset.Synced() {
+		t.Error("a synced wallet does not read as synced")
+	}
+	asset.syncedWallet(false)
+	if asset.Synced() {
+		t.Error("the wallet reads as synced after it lost its sync")
+	}
+	asset.CancelSync()
+	if !asset.IsWaiting() {
+		t.Error("an ended sync does not read as waiting for headers")
+	}
+}
+
 // headersStage waits until a real sync with no peers waits for headers, where
 // it stays, and clears the stage's start time, as the stages after it do.
 func headersStage(t *testing.T, asset *Asset) {

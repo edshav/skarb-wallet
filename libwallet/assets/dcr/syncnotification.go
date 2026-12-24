@@ -164,7 +164,9 @@ func (asset *Asset) fetchHeadersStarted() {
 		return
 	}
 
+	asset.syncData.mu.Lock()
 	asset.waitingForHeaders = true
+	asset.syncData.mu.Unlock()
 	lowestBlockHeight := asset.GetBestBlock().Height
 
 	// Returns the best synced block if syncing is done or the best block from
@@ -226,8 +228,11 @@ func (asset *Asset) fetchHeadersProgress(lastFetchedHeaderHeight int32, _ int64)
 		return
 	}
 
-	if asset.waitingForHeaders {
-		asset.waitingForHeaders = asset.GetBestBlockHeight() > lastFetchedHeaderHeight
+	if asset.IsWaiting() {
+		waiting := asset.GetBestBlockHeight() > lastFetchedHeaderHeight
+		asset.syncData.mu.Lock()
+		asset.waitingForHeaders = waiting
+		asset.syncData.mu.Unlock()
 	}
 
 	headersFetchedSoFar := float64(lastFetchedHeaderHeight - startHeight)
@@ -623,11 +628,11 @@ func (asset *Asset) resetSyncData() {
 	asset.stopUpdatingAddressDiscoveryProgress()
 
 	// Before the sync reads as ended: a later sync may need the wallet unlocked.
-	asset.waitingForHeaders = true
 	asset.LockWallet() // lock wallet if previously unlocked to perform account discovery.
 
 	// One step: whoever waits on the channel finds the sync gone.
 	asset.syncData.mu.Lock()
+	asset.waitingForHeaders = true
 	asset.syncData.syncing = false
 	asset.syncData.synced = false
 	asset.syncData.syncCtx = nil
@@ -643,7 +648,9 @@ func (asset *Asset) syncedWallet(synced bool) {
 		// The syncer lost its last peer or was canceled, and stops right after
 		// this: its tx listener is still running, and resetSyncData clears the
 		// rest. Until then the sync has not ended, so none may start.
+		asset.syncData.mu.Lock()
 		asset.synced = false
+		asset.syncData.mu.Unlock()
 		// Not on the syncer's goroutine: it would wait for a listener that
 		// cancels the sync, which waits for it.
 		go func() {
@@ -687,8 +694,6 @@ func (asset *Asset) syncedWallet(synced bool) {
 		return
 	}
 
-	asset.synced = true
-	asset.syncing = false
 	asset.listenForTransactions()
 
 	if !asset.Internal().DCR.Locked() {
@@ -700,6 +705,7 @@ func (asset *Asset) syncedWallet(synced bool) {
 	}
 
 	asset.syncData.mu.Lock()
+	asset.synced = true
 	asset.syncData.syncing = false
 	asset.syncData.synced = true
 	asset.syncData.mu.Unlock()

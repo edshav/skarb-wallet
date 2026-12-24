@@ -22,8 +22,8 @@ type Asset struct {
 
 	tradingGuard TradingGuard
 
+	// Protected by syncData.mu.
 	synced            bool
-	syncing           bool
 	waitingForHeaders bool
 
 	chainParams *chaincfg.Params
@@ -318,6 +318,8 @@ func (asset *Asset) AccountXPubMatches(account uint32, legacyXPub, slip044XPub s
 }
 
 func (asset *Asset) Synced() bool {
+	asset.syncData.mu.RLock()
+	defer asset.syncData.mu.RUnlock()
 	return asset.synced
 }
 
