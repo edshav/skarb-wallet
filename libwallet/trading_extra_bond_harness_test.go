@@ -258,3 +258,43 @@ func TestFirstBondFindsAccount(t *testing.T) {
 			x.ViewOnly, au.TargetTier, au.BondAssetID, au.MaxBondedAmt, len(au.PendingBonds), len(au.LiveBonds), 4*ch.Amount)
 	}
 }
+
+// TestRenewalOffLoginRefused: renewal turned off while the server refuses the
+// login, as it does a new account's until its first bond confirms, is stored:
+// it is still off after a restart. A BTC bond: the VAR harness mines by
+// itself, which would confirm a VAR one.
+func TestRenewalOffLoginRefused(t *testing.T) {
+	h := newTradingHarness(t)
+	h.fundNative(t, btc.BipID, "0.2")
+	status := func(when string, tier uint64) {
+		t.Helper()
+		st, err := h.mgr.TradingBondStatus()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Account || !st.AwaitsFirst() || st.TargetTier != tier {
+			t.Fatalf("%s: %+v, want the first bond pending and target tier %d", when, st, tier)
+		}
+	}
+	st, err := h.mgr.TradingBondStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := st.Choice("BTC")
+	if ch == nil {
+		t.Fatalf("no BTC bond choice in %+v", st)
+	}
+	if err := h.mgr.PostFirstBond(ch.Symbol, ch.Amount, hStartup); err != nil {
+		t.Fatalf("first bond: %v", err)
+	}
+	h = h.restart(t) // its login is refused: no block has confirmed the bond
+	status("after the first bond and a restart", 1)
+	if err := h.mgr.SetBondRenewal(true, ch.Symbol, ch.Amount); !errors.Is(err, ErrTradingNotLoggedIn) {
+		t.Fatalf("renewal on: %v, want ErrTradingNotLoggedIn", err)
+	}
+	if err := h.mgr.SetBondRenewal(false, "", 0); err != nil {
+		t.Fatalf("renewal off: %v", err)
+	}
+	h = h.restart(t)
+	status("renewal off, after a restart", 0)
+}
