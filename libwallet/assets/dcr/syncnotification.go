@@ -627,6 +627,23 @@ func (asset *Asset) resetSyncData() {
 }
 
 func (asset *Asset) syncedWallet(synced bool) {
+	if !synced {
+		// The syncer lost its last peer or was canceled, and stops right after
+		// this: its tx listener is still running, and resetSyncData clears the
+		// rest. Until then the sync has not ended, so none may start.
+		asset.synced = false
+		// Not on the syncer's goroutine: it would wait for a listener that
+		// cancels the sync, which waits for it.
+		go func() {
+			for _, syncProgressListener := range asset.syncProgressListeners() {
+				if syncProgressListener.OnSyncCanceled != nil {
+					syncProgressListener.OnSyncCanceled(false)
+				}
+			}
+		}()
+		return
+	}
+
 	ctx, _ := asset.ShutdownContextWithCancel()
 
 	indexTransactions := func() {
@@ -642,14 +659,8 @@ func (asset *Asset) syncedWallet(synced bool) {
 			}
 
 			for _, syncProgressListener := range asset.syncProgressListeners() {
-				if synced {
-					if syncProgressListener.OnSyncCompleted != nil {
-						syncProgressListener.OnSyncCompleted()
-					}
-				} else {
-					if syncProgressListener.OnSyncCanceled != nil {
-						syncProgressListener.OnSyncCanceled(false)
-					}
+				if syncProgressListener.OnSyncCompleted != nil {
+					syncProgressListener.OnSyncCompleted()
 				}
 			}
 		}()
@@ -659,12 +670,12 @@ func (asset *Asset) syncedWallet(synced bool) {
 	allWalletsSynced := asset.syncData.synced
 	asset.syncData.mu.RUnlock()
 
-	if allWalletsSynced && synced {
+	if allWalletsSynced {
 		indexTransactions()
 		return
 	}
 
-	asset.synced = synced
+	asset.synced = true
 	asset.syncing = false
 	asset.listenForTransactions()
 

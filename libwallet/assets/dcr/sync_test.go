@@ -417,3 +417,38 @@ func TestDiscoveryProgressSyncEnds(t *testing.T) {
 		GeneralSyncProgress: &sharedW.GeneralSyncProgress{},
 	})
 }
+
+// TestSyncLost: a synced wallet that loses its sync starts no second tx
+// listener and no index pass, and its listeners are told.
+func TestSyncLost(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	syncRunning(asset)
+	completed, lost := make(chan struct{}, 1), make(chan struct{}, 1)
+	if err := asset.AddSyncProgressListener(&sharedW.SyncProgressListener{
+		OnSyncCompleted: func() { completed <- struct{}{} },
+		OnSyncCanceled:  func(bool) { lost <- struct{}{} },
+	}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	asset.syncedWallet(true)
+	waitClosed(t, completed, "the sync to complete")
+	asset.dbMutex.Lock() // an index pass waits here, and its report with it
+	asset.syncedWallet(false)
+	select {
+	case <-lost:
+	case <-time.After(5 * time.Second):
+		t.Error("the lost sync was not reported, or only after an index pass")
+	}
+	asset.dbMutex.Unlock()
+	asset.syncData.mu.RLock()
+	defer asset.syncData.mu.RUnlock()
+	if n := len(asset.syncData.txListenersDone); n != 1 {
+		t.Errorf("%d tx listeners for one sync, want 1", n)
+	}
+	if !asset.syncData.synced {
+		t.Error("a sync still going down reads as ended")
+	}
+	if asset.Synced() {
+		t.Error("the wallet reads as synced after it lost its sync")
+	}
+}
