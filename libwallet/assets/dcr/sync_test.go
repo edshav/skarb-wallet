@@ -497,6 +497,19 @@ func TestSyncLost(t *testing.T) {
 	}
 }
 
+// TestSyncLostWhileCompleting: a sync that loses its last peer while it
+// completes ends with the wallet not synced.
+func TestSyncLostWhileCompleting(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	syncRunning(asset)
+	asset.syncedWallet(false) // from the peer's goroutine, ahead of the other's last step
+	asset.syncedWallet(true)
+	asset.resetSyncData()
+	if asset.Synced() {
+		t.Error("the wallet reads as synced after its sync ended")
+	}
+}
+
 // TestIndexTransactionsUnloaded: an index pass that waited for an unload does
 // not go on to the unloaded wallet.
 func TestIndexTransactionsUnloaded(t *testing.T) {

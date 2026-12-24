@@ -633,6 +633,7 @@ func (asset *Asset) resetSyncData() {
 	// One step: whoever waits on the channel finds the sync gone.
 	asset.syncData.mu.Lock()
 	asset.waitingForHeaders = true
+	asset.synced = false
 	asset.syncData.syncing = false
 	asset.syncData.synced = false
 	asset.syncData.syncCtx = nil
