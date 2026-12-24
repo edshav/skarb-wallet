@@ -627,7 +627,7 @@ func (asset *Asset) Broadcast(privatePassphrase, transactionLabel string) (strin
 	defer asset.holdUnlock()()
 	ctx, _ := asset.ShutdownContextWithCancel()
 	// The embedded wallet's unlock: asset.UnlockWallet also starts a VSP
-	// recovery, and trims the passphrase.
+	// recovery.
 	err = asset.unlockHeldWith(asset.Wallet.UnlockWallet, privatePassphrase)
 	if err != nil {
 		log.Error(err)
