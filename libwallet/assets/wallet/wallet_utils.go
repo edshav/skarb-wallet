@@ -73,10 +73,11 @@ func (wallet *Wallet) RequiredConfirmations() int32 {
 	return -1 // Not supposed to happen
 }
 
+// ShutdownContextWithCancel returns a context that Shutdown cancels. One asked
+// for after that is canceled already. Until its cancel is called, the context
+// is kept for the wallet's lifetime.
 func (wallet *Wallet) ShutdownContextWithCancel() (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.Background())
-	wallet.cancelFuncs = append(wallet.cancelFuncs, cancel)
-	return ctx, cancel
+	return context.WithCancel(wallet.life)
 }
 
 func (wallet *Wallet) MarkWalletAsDiscoveredAccounts() error {

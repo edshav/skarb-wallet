@@ -45,6 +45,11 @@ jobs:
       - name: Test
         run: go test -count=1 -timeout 20m ./...
 
+      # Finds a race only where a test runs both sides of it.
+      - name: Test libwallet with the race detector
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 -timeout 20m ./libwallet/...
+
       # The real mobile build needs the NDK or Xcode. Swapping the build lines
       # type-checks the shared code against the mobile-only files on the host.
       # Last, because it edits the checkout.

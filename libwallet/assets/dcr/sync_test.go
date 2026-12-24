@@ -164,3 +164,59 @@ func TestCancelSyncGivesUp(t *testing.T) {
 		t.Fatal("a second CancelSync waited again for the listeners the first gave up on")
 	}
 }
+
+// TestShutdownCancelsEveryContext: a wallet's shutdown cancels every context
+// asked for from other goroutines, and one asked for after it.
+func TestShutdownCancelsEveryContext(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	const callers, each = 8, 1000
+	ctxs := make([][]context.Context, callers)
+	var started, done sync.WaitGroup
+	started.Add(callers)
+	for i := range callers {
+		done.Go(func() {
+			for n := range each {
+				ctx, _ := asset.ShutdownContextWithCancel()
+				ctxs[i] = append(ctxs[i], ctx)
+				if n == 0 {
+					started.Done()
+				}
+			}
+		})
+	}
+	started.Wait()
+	asset.Shutdown()
+	done.Wait()
+	late, _ := asset.ShutdownContextWithCancel()
+	if late.Err() == nil {
+		t.Error("a context asked for after the shutdown is not canceled")
+	}
+	live := 0
+	for _, list := range ctxs {
+		for _, ctx := range list {
+			if ctx.Err() == nil {
+				live++
+			}
+		}
+	}
+	if live > 0 {
+		t.Errorf("%d of %d contexts not canceled by the shutdown", live, callers*each)
+	}
+}
+
+// TestShutdownContextsApart: neither a context's own cancel nor another
+// wallet's shutdown ends the wallet's other contexts.
+func TestShutdownContextsApart(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	other, _ := newTestAsset(t, "pass")
+	kept, _ := asset.ShutdownContextWithCancel()
+	ended, cancel := asset.ShutdownContextWithCancel()
+	cancel()
+	if ended.Err() == nil {
+		t.Error("a context's own cancel does not cancel it")
+	}
+	other.Shutdown()
+	if kept.Err() != nil {
+		t.Error("a context is canceled with its wallet still running")
+	}
+}

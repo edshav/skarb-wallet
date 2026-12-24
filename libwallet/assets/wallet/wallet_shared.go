@@ -62,8 +62,10 @@ type Wallet struct {
 	// again by the manager's Shutdown from a list taken before the move; a
 	// second send on shuttingDown would block for good.
 	shutdownOnce sync.Once
-	isCancelDone chan struct{} // waits until all cancelFuncs functions run.
-	cancelFuncs  []context.CancelFunc
+	isCancelDone chan struct{} // waits until life is canceled.
+	// life is the parent of every context ShutdownContextWithCancel returns.
+	life       context.Context
+	cancelLife context.CancelFunc
 
 	mu sync.RWMutex
 }
@@ -132,17 +134,15 @@ func (wallet *Wallet) prepare() (err error) {
 
 	wallet.walletDataDB = walletDb
 
-	// init cancelFuncs slice to hold cancel functions for long running
-	// operations and start go routine to listen for shutdown signal
-	wallet.cancelFuncs = make([]context.CancelFunc, 0)
+	// init the context that long running operations run under and start go
+	// routine to listen for shutdown signal
+	wallet.life, wallet.cancelLife = context.WithCancel(context.Background())
 	wallet.shuttingDown = make(chan bool)
 	wallet.isCancelDone = make(chan struct{})
 
 	go func() {
 		<-wallet.shuttingDown
-		for _, cancel := range wallet.cancelFuncs {
-			cancel()
-		}
+		wallet.cancelLife()
 
 		// Indicate completion of canceling all active contexts
 		wallet.isCancelDone <- struct{}{}
@@ -157,7 +157,9 @@ func (wallet *Wallet) Shutdown() {
 
 func (wallet *Wallet) shutdown() {
 	// Trigger shuttingDown signal to cancel all contexts created with
-	// `wallet.shutdownContextWithCancel()`.
+	// `wallet.ShutdownContextWithCancel()`. Beside networkCancel, not well
+	// before it: once the sync has ended, SafelyCancelSync skips the wait for
+	// the tx listeners. That makes the skip rare, not impossible.
 	wallet.shuttingDown <- true
 
 	// Explicitly stop all network connectivity activities.
@@ -181,7 +183,7 @@ func (wallet *Wallet) shutdown() {
 		}
 	}
 
-	// Ensure that all cancelFuncs are Run.
+	// Ensure that all contexts are canceled.
 	<-wallet.isCancelDone
 
 	log.Infof("(%s) full network shutdown protocols completed.", wallet.Name)
