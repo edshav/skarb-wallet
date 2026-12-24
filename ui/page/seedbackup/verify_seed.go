@@ -175,15 +175,16 @@ func (pg *VerifySeedPage) selectedSeedPhrase() string {
 }
 
 func (pg *VerifySeedPage) verifySeed() {
+	// Read here: Text moves the editor's reader, which the next frame uses.
+	seed := pg.seedInputEditor.Editor.Text()
+	if !pg.toggleSeedInput.IsChecked() {
+		seed = pg.selectedSeedPhrase()
+	}
 	passwordModal := modal.NewCreatePasswordModal(pg.Load).
 		EnableName(false).
 		EnableConfirmPassword(false).
 		Title(values.String(values.StrConfirmToVerifySeed)).
 		SetPositiveButtonCallback(func(_, password string, m *modal.CreatePasswordModal) bool {
-			seed := pg.seedInputEditor.Editor.Text()
-			if !pg.toggleSeedInput.IsChecked() {
-				seed = pg.selectedSeedPhrase()
-			}
 			_, err := pg.wallet.VerifySeedForWallet(seed, password)
 			if err != nil {
 				if err.Error() == utils.ErrInvalid {

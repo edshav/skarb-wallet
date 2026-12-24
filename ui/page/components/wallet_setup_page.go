@@ -571,7 +571,8 @@ func (pg *CreateWallet) handleEditorEvents(gtx C) {
 			if pg.checkWalletNameExists() {
 				return
 			}
-			go pg.createWallet()
+			// Read here: Text moves the editor's reader, which the next frame uses.
+			go pg.createWallet(pg.walletName.Editor.Text(), pg.passwordEditor.Editor.Text())
 		}
 	}
 
@@ -580,6 +581,8 @@ func (pg *CreateWallet) handleEditorEvents(gtx C) {
 		pg.showLoader.Store(true)
 		var err error
 		var newWallet sharedW.Asset
+		// Read here: Text moves the editor's reader, which the next frame uses.
+		walletName, xpub := pg.walletName.Editor.Text(), pg.watchOnlyWalletHex.Editor.Text()
 		go func() {
 			// Selected() is the display name ("VAR & SKA"); map it back to the
 			// asset ID. The old strings.ToLower(Selected()) compared against
@@ -588,9 +591,9 @@ func (pg *CreateWallet) handleEditorEvents(gtx C) {
 			switch libutils.ParseAssetTypeDisplayName(pg.assetTypeDropdown.Selected()) {
 			case libutils.DCRWalletAsset:
 				var walletWithXPub int
-				walletWithXPub, err = pg.AssetsManager.DCRWalletWithXPub(pg.watchOnlyWalletHex.Editor.Text())
+				walletWithXPub, err = pg.AssetsManager.DCRWalletWithXPub(xpub)
 				if walletWithXPub == -1 {
-					newWallet, err = pg.AssetsManager.CreateNewDCRWatchOnlyWallet(pg.walletName.Editor.Text(), pg.watchOnlyWalletHex.Editor.Text())
+					newWallet, err = pg.AssetsManager.CreateNewDCRWatchOnlyWallet(walletName, xpub)
 				} else {
 					err = errors.New(values.String(values.StrXpubWalletExist))
 				}
@@ -602,7 +605,7 @@ func (pg *CreateWallet) handleEditorEvents(gtx C) {
 				// Stage the error for the UI thread — Editor.SetError mutates
 				// state Layout reads, so it must not run on this goroutine.
 				if err.Error() == libutils.ErrExist {
-					pg.stagedXpubErr = values.StringF(values.StrWalletExist, pg.walletName.Editor.Text())
+					pg.stagedXpubErr = values.StringF(values.StrWalletExist, walletName)
 				} else {
 					pg.stagedXpubErr = err.Error()
 				}
@@ -620,13 +623,11 @@ func (pg *CreateWallet) handleEditorEvents(gtx C) {
 	}
 }
 
-func (pg *CreateWallet) createWallet() {
+func (pg *CreateWallet) createWallet(walletName, pass string) {
 	defer func() {
 		pg.isLoading.Store(false)
 	}()
 	pg.isLoading.Store(true)
-	walletName := pg.walletName.Editor.Text()
-	pass := pg.passwordEditor.Editor.Text()
 	seedType := GetWordSeedType(pg.seedTypeDropdown.Selected())
 	var newWallet sharedW.Asset
 	var err error

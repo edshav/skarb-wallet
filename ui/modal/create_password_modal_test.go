@@ -2,6 +2,7 @@ package modal
 
 import (
 	"image"
+	"runtime"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
+	"gioui.org/widget"
 
 	"github.com/monetarium/skarb-wallet/libwallet"
 	"github.com/monetarium/skarb-wallet/ui/assets"
@@ -40,10 +42,11 @@ func TestPasswordError(t *testing.T) {
 	}
 }
 
-// TestDialogTextAsTyped: a dialog hands its callback the texts as typed, read
-// before the callback's goroutine starts: the window draws the fields on
-// meanwhile. The race detector checks the reads.
+// TestDialogTextAsTyped: a dialog hands its callback the texts as submitted,
+// whatever happens to the fields while the callback's goroutine starts.
 func TestDialogTextAsTyped(t *testing.T) {
+	// One thread: the goroutine starts only after the fields have changed.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	type dialog interface {
 		Handle(gtx C)
 		Layout(gtx C) D
@@ -56,37 +59,37 @@ func TestDialogTextAsTyped(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name string
-		open func(callback func(texts ...string) bool) dialog
+		open func(callback func(texts ...string) bool) (dialog, []*widget.Editor)
 		want [2]string
 	}{
-		{"password", func(callback func(...string) bool) dialog {
+		{"password", func(callback func(...string) bool) (dialog, []*widget.Editor) {
 			cm := NewCreatePasswordModal(newLoad()).EnableConfirmPassword(false).EnableName(true).
 				SetPositiveButtonCallback(func(name, password string, _ *CreatePasswordModal) bool { return callback(name, password) })
 			cm.walletName.Editor.SetText("my wallet")
 			cm.passwordEditor.Editor.SetText("my password")
 			cm.btnPositive.Click()
-			return cm
+			return cm, []*widget.Editor{cm.walletName.Editor, cm.passwordEditor.Editor}
 		}, [2]string{"my wallet", "my password"}},
-		{"text", func(callback func(...string) bool) dialog {
+		{"text", func(callback func(...string) bool) (dialog, []*widget.Editor) {
 			tm := NewTextInputModal(newLoad()).
 				SetPositiveButtonCallback(func(text string, _ *TextInputModal) bool { return callback(text, "") })
 			tm.textInput.Editor.SetText("my text")
 			tm.btnPositive.Click()
-			return tm
+			return tm, []*widget.Editor{tm.textInput.Editor}
 		}, [2]string{"my text", ""}},
-		{"watch-only", func(callback func(...string) bool) dialog {
+		{"watch-only", func(callback func(...string) bool) (dialog, []*widget.Editor) {
 			cm := NewCreateWatchOnlyModal(newLoad())
 			cm.callback = func(name, pubKey string, _ *CreateWatchOnlyModal) bool { return callback(name, pubKey) }
 			cm.walletName.Editor.SetText("my wallet")
 			cm.extendedPubKey.Editor.SetText("my key")
 			cm.btnPositve.Click()
-			return cm
+			return cm, []*widget.Editor{cm.walletName.Editor, cm.extendedPubKey.Editor}
 		}, [2]string{"my wallet", "my key"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, drawn := make(chan [2]string, 1), make(chan struct{})
 			defer close(drawn)
-			d := c.open(func(texts ...string) bool {
+			d, fields := c.open(func(texts ...string) bool {
 				got <- [2]string{texts[0], texts[1]}
 				<-drawn
 				return false
@@ -96,6 +99,9 @@ func TestDialogTextAsTyped(t *testing.T) {
 				Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(800, 600))}
 			for range 3 {
 				d.Handle(gtx)
+				for _, field := range fields {
+					field.SetText("changed")
+				}
 				d.Layout(gtx)
 				router.Frame(gtx.Ops)
 				gtx.Ops.Reset()
