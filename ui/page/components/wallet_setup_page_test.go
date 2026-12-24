@@ -108,6 +108,9 @@ func TestWalletSetupAsTyped(t *testing.T) {
 	if got := w.GetWalletName(); got != "watch" {
 		t.Errorf("wallet imported as %q, want %q", got, "watch")
 	}
+	if _, got := submit(t, "watch again", "", xpub); got != values.String(values.StrXpubWalletExist) {
+		t.Errorf("import of a key in use: error %q", got)
+	}
 	if id, err := mgr.DCRWalletWithXPub(xpub); err != nil || id != w.GetWalletID() {
 		t.Errorf("wallet with the typed key: %d, %v; want %d", id, err, w.GetWalletID())
 	}
