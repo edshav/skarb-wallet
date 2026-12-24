@@ -45,7 +45,7 @@ func TestCoinPageSend(t *testing.T) {
 		nativeCtl(t, chain, "mine-alpha", "1")
 		const deposit uint64 = 1e7
 		// Synced too: the reset check waits on a wallet syncing the block.
-		waitFor(t, coin+" deposit in Info, synced", time.Minute, func() bool {
+		waitFor(t, coin+" deposit in Info, synced", nativeCredit, func() bool {
 			w, err = h.mgr.TradingCoinWallet(coin)
 			return err == nil && w.Available == deposit && w.Synced
 		})
@@ -65,7 +65,7 @@ func TestCoinPageSend(t *testing.T) {
 		const second uint64 = 5e6
 		nativeCtl(t, chain, "alpha", "sendtoaddress", w.Address, "0.05")
 		nativeCtl(t, chain, "mine-alpha", "1")
-		waitFor(t, coin+" deposit to Info's address, synced", time.Minute, func() bool {
+		waitFor(t, coin+" deposit to Info's address, synced", nativeCredit, func() bool {
 			w, err = h.mgr.TradingCoinWallet(coin)
 			return err == nil && w.Available == deposit+second && w.Synced
 		})

@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 	dbtest "decred.org/dcrdex/client/db/test"
 	"decred.org/dcrdex/dex"
 	"github.com/decred/slog"
+	"github.com/monetarium/monetarium-node/cointype"
 	"github.com/monetarium/monetarium-wallet/wallet"
 
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
@@ -168,6 +170,160 @@ func TestTurnOnServerOutOfReach(t *testing.T) {
 	}
 	mgr.stopCore(false)
 	outOfReach("turn-on cut short", true)
+}
+
+// storedAccount returns a manager with a wallet, its trading data's core
+// initialized from that wallet's seed and holding ai for the VARDEX host, where
+// nothing listens, and trading off.
+func storedAccount(t *testing.T, spend, startup string, ai *db.AccountInfo, disabled bool) (*AssetsManager, *dcr.Asset) {
+	t.Helper()
+	// A real certificate: core drops an account whose own does not parse.
+	ai.Cert = core.CertStore[dexNets[utils.Simulation]][vardexHosts[utils.Simulation]]
+	noServer(t)
+	dir := t.TempDir()
+	mgr, err := NewAssetsManager(dir, filepath.Join(dir, "logs"), utils.Simulation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Shutdown)
+	if err := mgr.SetStartupPassphrase(startup, sharedW.PassphraseTypePass); err != nil {
+		t.Fatal(err)
+	}
+	a, err := mgr.CreateNewDCRWallet("w", spend, sharedW.PassphraseTypePass, sharedW.WordSeed33)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := mgr.DEXAppSeed(a.GetWalletID(), spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.InitializeClient([]byte(startup), &seed); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	d, err := bolt.NewDB(filepath.Join(mgr.dexDir(), "dexc.db"), dex.Disabled, bolt.Opts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.(*bolt.BoltDB).Close()
+	ai.Host = vardexHosts[utils.Simulation]
+	if err := d.CreateAccount(ai); err != nil {
+		t.Fatal(err)
+	}
+	if disabled {
+		if err := d.ToggleAccountStatus(ai.Host, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return mgr, a.(*dcr.Asset)
+}
+
+// TestTurnOnDisabledAccount: core never connects a disabled VARDEX account, so
+// a turn-on with one goes on without the server's config, and leaves the BTC
+// and LTC wallets to a start once the account is enabled.
+func TestTurnOnDisabledAccount(t *testing.T) {
+	const spend, startup = "spending pass", "startup pass"
+	mgr, w := storedAccount(t, spend, startup, dbtest.RandomAccountInfo(), true)
+	// The turn-on ends in discovery's wait for the VAR wallet's sync, which a
+	// wallet with no network never ends: the test stops core there.
+	var reached sync.Once
+	err := mgr.TurnOnTrading(w.GetWalletID(), spend, startup, func(p TradingProgress) {
+		if p.Stage != TradingStageSync {
+			return
+		}
+		reached.Do(func() {
+			c := mgr.dex.core
+			if mgr.TradingWalletID() != w.GetWalletID() || c.WalletState(mon.BipID) == nil {
+				t.Errorf("turn-on with a disabled account: trading wallet %d, want %d with a VAR wallet in core", mgr.TradingWalletID(), w.GetWalletID())
+			}
+			if x, err := c.Exchange(vardexHosts[utils.Simulation]); err != nil || !x.Disabled {
+				t.Errorf("turn-on with a disabled account: account %+v, %v; want it still disabled", x, err)
+			}
+			go mgr.stopCore(false)
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "stopped while its wallets synced") {
+		t.Fatalf("turn-on with a disabled account: %v; want it to reach the wait for the syncs", err)
+	}
+}
+
+// TestViewOnlyServerOutOfReach: a start with the server out of reach connects
+// the view-only record core holds with no config. With no account there is no
+// bond to keep, so the trading account sends and the reset check passes.
+func TestViewOnlyServerOutOfReach(t *testing.T) {
+	const spend, startup = "spending pass", "startup pass"
+	mgr, w := storedAccount(t, spend, startup, &db.AccountInfo{DEXPubKey: dbtest.RandomAccountInfo().DEXPubKey}, false)
+	acct, err := tradingAccount(w, spend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dcrw := w.Internal().DCR
+	mon.SetHostWallet(dcrw, hostSyncer{dcrw}, acct)
+	c, err := mgr.startDEX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Login([]byte(startup)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CreateWallet([]byte(startup), []byte(spend), &core.WalletForm{AssetID: mon.BipID, Type: mon.WalletTypeHost, Config: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingWalletKey, w.GetWalletID()); err != nil {
+		t.Fatal(err)
+	}
+	// A turn-on that finished: a start's discovery would hold the turn-on
+	// lock, which refuses the reset check.
+	if err := mgr.params.DB.Set(appConfigBucketName, tradingDiscoveredKey, true); err != nil {
+		t.Fatal(err)
+	}
+	mgr.stopCore(false)
+	var waited time.Duration
+	realSleep := sleep
+	sleep = func(d time.Duration, _ <-chan struct{}) { waited += d }
+	t.Cleanup(func() { sleep = realSleep })
+	if err := mgr.StartTrading(startup, nil); err != nil {
+		t.Fatal(err)
+	}
+	if waited != 30*time.Second {
+		t.Errorf("start with no BTC or LTC wallet waited %v for the server's config, want it to give up after 30s", waited)
+	}
+	if x, err := mgr.dex.core.Exchange(vardexHosts[utils.Simulation]); err != nil || len(x.Assets) != 0 {
+		t.Fatalf("view-only record, the server out of reach: %+v, %v; want it with no config", x, err)
+	}
+	if err := (tradingGuard{mgr: mgr, w: w}).CheckSend(acct, cointype.CoinTypeVAR, 0); err != nil {
+		t.Errorf("send check with no account: %v", err)
+	}
+	if dust, err := mgr.CheckTradingReset(startup); err != nil || dust != nil {
+		t.Errorf("reset check with no account: %v, %v", dust, err)
+	}
+}
+
+// TestLogStages: each stage is logged once as it begins, however often it is
+// reported, and every report reaches the caller's progress, if it gave one.
+func TestLogStages(t *testing.T) {
+	var logged bytes.Buffer
+	prev := log
+	UseLogger(slog.NewBackend(&logged).Logger("TEST"))
+	t.Cleanup(func() { UseLogger(prev) })
+	var got int
+	for _, progress := range []func(TradingProgress){func(TradingProgress) { got++ }, nil} {
+		logged.Reset()
+		report := logStages(progress)
+		for _, stage := range []string{TradingStageLogin, TradingStageCredentials, TradingStageCredentials, TradingStageLogin} {
+			report(TradingProgress{Stage: stage})
+		}
+		if n := strings.Count(logged.String(), "Trading progress: "); n != 3 {
+			t.Errorf("%d stage lines, want 3:\n%s", n, logged.String())
+		}
+	}
+	if got != 4 {
+		t.Errorf("%d reports reached progress, want 4", got)
+	}
 }
 
 // TestVARDEXHosts checks that the testnet and simnet VARDEX servers have
@@ -1481,6 +1637,21 @@ func TestStoredBonds(t *testing.T) {
 	if b := read("no account"); b != nil {
 		t.Errorf("no account: %+v, want nothing", b)
 	}
+	update(func(d db.DB) error {
+		return d.CreateAccount(&db.AccountInfo{Host: "viewonly", DEXPubKey: dbtest.RandomAccountInfo().DEXPubKey})
+	})
+	if b := read("a view-only record"); b != nil {
+		t.Errorf("a view-only record: %+v, want nothing", b)
+	}
+	// A skipped suspended account's bond, which discovery stores on the
+	// view-only record: the reset check misses it until core restarts.
+	update(func(d db.DB) error {
+		return d.AddBond("viewonly", &db.Bond{AssetID: mon.BipID, CoinID: []byte{9}, Amount: 1e8, LockTime: 2e9, Confirmed: true})
+	})
+	if b := read("a view-only record's bond"); b == nil || len(b.Bonds) != 1 {
+		t.Errorf("a view-only record's bond: %+v, want the bond", b)
+	}
+	update(func(d db.DB) error { return d.BondRefunded("viewonly", mon.BipID, []byte{9}) })
 	off := dbtest.RandomAccountInfo()
 	off.TargetTier = 1
 	off.Bonds = []*db.Bond{{AssetID: mon.BipID, CoinID: []byte{1}, Amount: 1e8, LockTime: 2e9}}
@@ -1580,11 +1751,12 @@ func TestStoredBonds(t *testing.T) {
 	}
 }
 
-// TestStartReadsConfigForMissingWallet: a start with trading on and no
-// account reads the server's config, which it has no connection for, only
-// when core lacks its BTC or LTC wallet, and logs a read that fails. The
-// VARDEX host is a listener that counts connections and answers none.
-func TestStartReadsConfigForMissingWallet(t *testing.T) {
+// TestStartAddsViewOnly: a start with trading on and no connection to the
+// VARDEX server in core tries to add the view-only one, whichever native
+// wallets core holds, and passes when that fails, logging it and, only when a
+// native wallet is missing, that no config was there to finish it. The VARDEX
+// host is a listener that counts connections and answers none.
+func TestStartAddsViewOnly(t *testing.T) {
 	const spend, startup = "spending pass", "startup pass"
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1611,9 +1783,9 @@ func TestStartReadsConfigForMissingWallet(t *testing.T) {
 	t.Cleanup(func() { UseLogger(prev) })
 
 	for _, tc := range []struct {
-		name string
-		held []uint32
-		dial bool
+		name    string
+		held    []uint32
+		missing bool
 	}{
 		{"none held", nil, true},
 		{"btc held", []uint32{btc.BipID}, true},
@@ -1669,11 +1841,11 @@ func TestStartReadsConfigForMissingWallet(t *testing.T) {
 			if err := mgr.StartTrading(startup, nil); err != nil {
 				t.Fatal(err)
 			}
-			if got := dials.Load() > 0; got != tc.dial {
-				t.Errorf("start with %v held: server contacted %v, want %v", tc.held, got, tc.dial)
+			if dials.Load() == 0 || !strings.Contains(logged.String(), "Adding the view-only connection") {
+				t.Errorf("start with %v held: %d dials, log %q; want the view-only connection tried and its failure logged", tc.held, dials.Load(), logged.String())
 			}
-			if got := strings.Contains(logged.String(), "Reading the VARDEX server's config"); got != tc.dial {
-				t.Errorf("start with %v held: the failed config read logged %v, want %v", tc.held, got, tc.dial)
+			if got := strings.Contains(logged.String(), "No VARDEX server config"); got != tc.missing {
+				t.Errorf("start with %v held: the missing config logged %v, want %v", tc.held, got, tc.missing)
 			}
 		})
 	}
@@ -1917,7 +2089,8 @@ func TestBrokenNativeWallet(t *testing.T) {
 }
 
 // TestLongestEpoch: a reset check's restart waits out two of the longest
-// epoch of every market on every server, whichever map order core gives.
+// epoch of every market on every server with an account, whichever map order
+// core gives.
 func TestLongestEpoch(t *testing.T) {
 	if d := longestEpoch(nil); d != 0 {
 		t.Fatalf("no config: got %v, want 0", d)
@@ -1926,6 +2099,7 @@ func TestLongestEpoch(t *testing.T) {
 		"a": {Markets: map[string]*core.Market{"m1": {EpochLen: 15_000}, "m2": {EpochLen: 60_000}, "m3": {EpochLen: 10_000}}},
 		"b": {Markets: map[string]*core.Market{"m4": {EpochLen: 20_000}, "m5": {EpochLen: 5_000}}},
 		"c": {Markets: map[string]*core.Market{"m6": {EpochLen: 30_000}}},
+		"d": {Markets: map[string]*core.Market{"m7": {EpochLen: 90_000}}, ViewOnly: true},
 	}
 	// Maps iterate in random order: a pick other than the max fails within a few rounds.
 	for range 50 {

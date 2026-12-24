@@ -28,10 +28,13 @@ import (
 	"decred.org/dcrdex/client/asset/mon"
 	"decred.org/dcrdex/client/comms"
 	"decred.org/dcrdex/client/core"
+	"decred.org/dcrdex/client/db"
+	"decred.org/dcrdex/client/db/bolt"
 	"decred.org/dcrdex/dex"
 	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
 	"github.com/monetarium/monetarium-node/cointype"
 	"github.com/monetarium/monetarium-node/txscript/stdaddr"
+	"go.etcd.io/bbolt"
 
 	"github.com/monetarium/skarb-wallet/libwallet/assets/dcr"
 	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
@@ -136,13 +139,24 @@ func turnOnHarness(t *testing.T, mgr *AssetsManager, w *dcr.Asset) *tradingHarne
 	t.Helper()
 	var stagesMu sync.Mutex
 	var stages []string
+	var recordErr error // core's record at the first sync report
 	err := mgr.TurnOnTrading(w.GetWalletID(), hSpend, hStartup, func(p TradingProgress) {
 		stagesMu.Lock()
+		defer stagesMu.Unlock()
+		if p.Stage == TradingStageSync && !slices.Contains(stages, TradingStageSync) {
+			mgr.dex.mu.Lock()
+			c := mgr.dex.core
+			mgr.dex.mu.Unlock()
+			_, recordErr = c.Exchange(vardexHosts[utils.Simulation])
+		}
 		stages = append(stages, p.Stage)
-		stagesMu.Unlock()
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Markets has pairs and prices while the wallets sync.
+	if recordErr != nil {
+		t.Errorf("turn-on: no VARDEX record while the wallets synced: %v", recordErr)
 	}
 	// The turn-on reports core's login as the start does.
 	stagesMu.Lock()
@@ -293,7 +307,7 @@ func TestOrderSkipsExpiryOutput(t *testing.T) {
 	appPW := []byte(hStartup)
 	host := vardexHosts[utils.Simulation]
 
-	xc, err := h.core.GetDEXConfig(host, nil)
+	xc, err := h.core.Exchange(host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,19 +501,11 @@ func TestTurnOnRegisteredAfterBadWallet(t *testing.T) {
 
 	// With the server out of reach, core's start still connects the account,
 	// with no config: the turn-on fails as for a server out of reach.
-	serverUp := true
-	t.Cleanup(func() {
-		if !serverUp {
-			dexServer(t, true)
-		}
-	})
 	dexServer(t, false)
-	serverUp = false
 	// Refused as set up before the config is read: not a server out of reach.
 	berr := mgr.TurnOnTrading(b.GetWalletID(), hSpend, hStartup, nil)
 	err = mgr.TurnOnTrading(rw.GetWalletID(), hSpend, hStartup, nil)
 	dexServer(t, true)
-	serverUp = true
 	if !errors.Is(berr, ErrTradingSetUp) {
 		t.Errorf("turn-on with another wallet, the server out of reach: %v, want %v", berr, ErrTradingSetUp)
 	}
@@ -533,9 +539,8 @@ func TestTurnOnRegisteredAfterBadWallet(t *testing.T) {
 
 // TestStartFinishesNativeWallets: a turn-on cut short at the BTC wallet's
 // creation, after trading is marked on (a file where core keeps its BTC
-// wallet). No turn-on registers the account, so core holds no server
-// connection; a start after a restart still finishes the turn-on from the
-// server's config: it creates the BTC and LTC wallets.
+// wallet). A start after a restart finishes the turn-on from the config of the
+// view-only connection it stored: it creates the BTC and LTC wallets.
 func TestStartFinishesNativeWallets(t *testing.T) {
 	mgr := newHarnessManager(t)
 	a := newSyncedWallet(t, mgr, "a")
@@ -574,6 +579,69 @@ func TestStartFinishesNativeWallets(t *testing.T) {
 			t.Errorf("start after the cut: no %s wallet in core, want the turn-on finished", dex.BipIDSymbol(id))
 		}
 	}
+}
+
+// TestViewOnlyConnection: a turn-on gives core a view-only connection to the
+// VARDEX server, with its markets, and no account; the trading account sends
+// and the reset check passes with it. It stays through a restart, and a start
+// whose core lost it adds it again.
+func TestViewOnlyConnection(t *testing.T) {
+	host := vardexHosts[utils.Simulation]
+	h := newTradingHarness(t)
+	viewOnly := func(h *tradingHarness, what string) {
+		t.Helper()
+		waitFor(t, what+": the view-only connection", time.Minute, func() bool {
+			x, err := h.core.Exchange(host)
+			// No AcctID check: a discovery that finds no account leaves the
+			// key it tried on the record, view-only, until core restarts.
+			return err == nil && x.ViewOnly && x.ConnectionStatus == comms.Connected && x.Markets["var_btc"] != nil
+		})
+	}
+	viewOnly(h, "turned on")
+	h.fund(t, 1, 0)
+	h.settle(t)
+	if _, err := h.send(t, 10_000_000, nil); err != nil {
+		t.Errorf("send with a view-only connection: %v", err)
+	}
+	h.ltcSynced(t)
+	if dust, err := h.mgr.CheckTradingReset(hStartup); err != nil || dust != nil {
+		t.Errorf("reset check with a view-only connection: %v, %v", dust, err)
+	}
+	h = h.restart(t)
+	viewOnly(h, "restarted")
+
+	// A suspended account's bond, stored on the record by a discovery that
+	// skipped that account: the check names it once core is restarted.
+	shutdown(h.mgr)
+	bdb, err := bolt.NewDB(filepath.Join(h.mgr.dexDir(), "dexc.db"), dex.Disabled, bolt.Opts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bond := &db.Bond{AssetID: mon.BipID, CoinID: make([]byte, 36), Amount: 1e8, LockTime: uint64(time.Now().Add(24 * time.Hour).Unix()), Confirmed: true}
+	if err := bdb.AddBond(host, bond); err != nil {
+		t.Fatal(err)
+	}
+	bdb.(*bolt.BoltDB).Close()
+	h = h.restart(t)
+	viewOnly(h, "restarted with a bond")
+	h.ltcSynced(t)
+	if b := h.blocked(t, "a bond on the view-only record"); len(b.Bonds) != 1 || b.Bonds[0].Atoms != 1e8 || b.Disabled || b.Renewal {
+		t.Errorf("a bond on the view-only record: %+v, want that bond, not disabled, no renewal", b)
+	}
+
+	// Core without it, as a turn-on with the server out of reach or by an
+	// older build leaves it.
+	shutdown(h.mgr)
+	d, err := bbolt.Open(filepath.Join(h.mgr.dexDir(), "dexc.db"), 0o600, &bbolt.Options{Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = d.Update(func(tx *bbolt.Tx) error { return tx.Bucket([]byte("accounts")).DeleteBucket([]byte(host)) })
+	if cerr := d.Close(); err != nil || cerr != nil {
+		t.Fatal(err, cerr)
+	}
+	h = h.restart(t)
+	viewOnly(h, "started with no connection stored")
 }
 
 // TestRefusedTurnOnLeavesNoBinding checks the case where core holds the first
@@ -665,7 +733,7 @@ func TestLoginAtStart(t *testing.T) {
 		})
 	}
 	host := vardexHosts[utils.Simulation]
-	xc, err := h.core.GetDEXConfig(host, nil)
+	xc, err := h.core.Exchange(host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -766,7 +834,7 @@ func TestSendSkipsOrderCoins(t *testing.T) {
 	h := newTradingHarness(t)
 	appPW := []byte(hStartup)
 	host := vardexHosts[utils.Simulation]
-	xc, err := h.core.GetDEXConfig(host, nil)
+	xc, err := h.core.Exchange(host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -849,7 +917,7 @@ func TestSendSkipsOrderCoins(t *testing.T) {
 func (h *tradingHarness) postBond(t *testing.T) {
 	t.Helper()
 	host := vardexHosts[utils.Simulation]
-	xc, err := h.core.GetDEXConfig(host, nil)
+	xc, err := h.core.Exchange(host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1188,6 +1256,13 @@ func TestTradingAccountSKA(t *testing.T) {
 // a start runs it on the same database, so accounts and bonds stay.
 func dexServer(t *testing.T, start bool) {
 	t.Helper()
+	if !start {
+		t.Cleanup(func() {
+			if !dexServerUp() { // a run typed into a running server's window would go to it
+				dexServer(t, true)
+			}
+		})
+	}
 	home, _ := os.UserHomeDir()
 	keys := []string{"C-c"}
 	if start {
@@ -1198,12 +1273,16 @@ func dexServer(t *testing.T, start bool) {
 		t.Fatalf("tmux %v: %v %s", args, err, out)
 	}
 	waitFor(t, fmt.Sprintf("the VARDEX server up=%v", start), time.Minute, func() bool {
-		conn, err := net.DialTimeout("tcp", vardexHosts[utils.Simulation], time.Second)
-		if err == nil {
-			conn.Close()
-		}
-		return (err == nil) == start
+		return dexServerUp() == start
 	})
+}
+
+func dexServerUp() bool {
+	conn, err := net.DialTimeout("tcp", vardexHosts[utils.Simulation], time.Second)
+	if err == nil {
+		conn.Close()
+	}
+	return err == nil
 }
 
 // restart shuts h's Skarb down and starts it again on the same data: wallets
@@ -1250,13 +1329,7 @@ func TestSendBeforeServer(t *testing.T) {
 	h.settle(t)
 	host := vardexHosts[utils.Simulation]
 
-	serverUp := true
-	t.Cleanup(func() {
-		if !serverUp {
-			dexServer(t, true)
-		}
-	})
-	stopServer := func() { dexServer(t, false); serverUp = false }
+	stopServer := func() { dexServer(t, false) }
 	refused := func(h *tradingHarness, when string) {
 		t.Helper()
 		x, err := h.core.Exchange(host)
@@ -1273,7 +1346,6 @@ func TestSendBeforeServer(t *testing.T) {
 	h2 := h.restart(t)
 	refused(h2, "server out since the start")
 	dexServer(t, true)
-	serverUp = true
 	waitFor(t, "core's bond reserve", 3*time.Minute, func() bool {
 		bal, err := h2.core.AssetBalance(mon.BipID)
 		return err == nil && bal.BondReserves > 0
@@ -1702,11 +1774,18 @@ func (h *tradingHarness) blocked(t *testing.T, what string) *TradingResetBlocked
 	return b
 }
 
+// nativeCredit is the wait for core's BTC or LTC wallet to show a transaction
+// just mined. A new wallet can report itself synced once and then go through
+// the whole simnet chain again, a block and a database commit at a time, with
+// the transaction shown at the end: 84 s for 972 BTC blocks on 2026-12-16, and
+// the chain grows with each run.
+const nativeCredit = 5 * time.Minute
+
 // coreBTC waits for core's BTC balance, available, immature and locked
 // together, to reach atoms.
 func (h *tradingHarness) coreBTC(t *testing.T, what string, ok func(uint64) bool) {
 	t.Helper()
-	waitFor(t, what, time.Minute, func() bool {
+	waitFor(t, what, nativeCredit, func() bool {
 		bal, err := h.core.AssetBalance(btc.BipID)
 		return err == nil && ok(bal.Available+bal.Immature+bal.Locked)
 	})
@@ -1775,7 +1854,7 @@ func TestResetBlockers(t *testing.T) {
 	h.coreBTC(t, "core's BTC wallet empty", func(a uint64) bool { return a == 0 })
 
 	// A VAR bond, broadcast and not yet held by the server, then held.
-	xc, err := h.core.GetDEXConfig(host, nil)
+	xc, err := h.core.Exchange(host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1831,14 +1910,7 @@ func TestResetBlockers(t *testing.T) {
 	}
 
 	// The server out of reach: disabling the account is named too.
-	serverUp := true
-	t.Cleanup(func() {
-		if !serverUp {
-			dexServer(t, true)
-		}
-	})
 	dexServer(t, false)
-	serverUp = false
 	waitFor(t, "core to lose the server", time.Minute, func() bool {
 		x, err := h.core.Exchange(host)
 		return err == nil && x.ConnectionStatus != comms.Connected
@@ -1852,7 +1924,6 @@ func TestResetBlockers(t *testing.T) {
 		t.Errorf("server out of reach since the start: %+v, want the bond and the server named", b)
 	}
 	dexServer(t, true)
-	serverUp = true
 	if _, err := os.Stat(h.mgr.dexDir()); err != nil {
 		t.Errorf("DEX data after the refusals: %v", err)
 	}
@@ -2087,12 +2158,6 @@ func TestTradingOffReset(t *testing.T) {
 // an account that does not log in.
 func TestTradingOffResetResendsCancel(t *testing.T) {
 	mgr, _, check := tradingOffWithOrder(t)
-	serverUp := false
-	t.Cleanup(func() {
-		if !serverUp {
-			dexServer(t, true)
-		}
-	})
 	// The check's login falls early in an epoch, so the server stops before
 	// the cancel's epoch closes.
 	const epoch = 15 * time.Second
@@ -2110,7 +2175,6 @@ func TestTradingOffResetResendsCancel(t *testing.T) {
 	// well after the second check's cancel lands.
 	time.Sleep(25*time.Second - time.Since(first))
 	dexServer(t, true)
-	serverUp = true
 	if n := varBTCBooked(t); n != 1 {
 		t.Fatalf("%d orders booked on VAR/BTC after the server's restart, want the one whose cancel was lost", n)
 	}

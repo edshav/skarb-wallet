@@ -339,7 +339,8 @@ func TestRestoreBondNotStored(t *testing.T) {
 		sym := coinSymbol(assetID)
 		h := newTradingHarness(t)
 		h.ltcSynced(t)
-		xc, err := h.core.GetDEXConfig(host, nil)
+		// Core's own record: GetDEXConfig refuses a host core holds.
+		xc, err := h.core.Exchange(host)
 		if err != nil {
 			t.Fatal(err)
 		}
