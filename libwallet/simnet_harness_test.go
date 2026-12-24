@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -564,6 +565,9 @@ func TestSimnetDustSend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("send with %d atoms of would-be change: %v", int64(dustChange), err)
 	}
+	if !w.IsLocked() {
+		t.Error("wallet left unlocked after a send")
+	}
 	// Over SPV the node rejects silently, so check it holds the send.
 	tx, err := n.heldTx(hash)
 	if err != nil {
@@ -668,6 +672,16 @@ type fakeVSP struct {
 	quote  func(feeOut int64) int64
 	feeTx  map[string]*wire.MsgTx // by ticket hash
 	feeErr map[string]error       // the node's answer to the fee tx
+	// onPayFee, when set, runs before a fee tx is taken.
+	onPayFee func()
+	// onVote, when set, runs before vote choices are taken.
+	onVote func()
+	// known is the tickets given a fee address. As with vspd, a ticketstatus
+	// for another one is an error.
+	known map[string]bool
+	// failing is the endpoint that answers with an internal error, if any.
+	failing string
+	calls   map[string]bool // the endpoints asked
 }
 
 func newFakeVSP(t *testing.T, n *tNode) *fakeVSP {
@@ -676,7 +690,7 @@ func newFakeVSP(t *testing.T, n *tNode) *fakeVSP {
 		t.Fatal(err)
 	}
 	v := &fakeVSP{t: t, n: n, pub: pub, priv: priv,
-		feeTx: map[string]*wire.MsgTx{}, feeErr: map[string]error{}}
+		feeTx: map[string]*wire.MsgTx{}, feeErr: map[string]error{}, known: map[string]bool{}, calls: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v3/vspinfo", func(w http.ResponseWriter, r *http.Request) {
 		// At simnet's ticket price a 2% estimate leaves the split's fee
@@ -688,6 +702,17 @@ func newFakeVSP(t *testing.T, n *tNode) *fakeVSP {
 		body := v.body(r)
 		var req vspd.FeeAddressRequest
 		_ = json.Unmarshal(body, &req)
+		if v.refused(w, "feeaddress") {
+			return
+		}
+		v.mu.Lock()
+		held := v.feeTx[req.TicketHash] != nil
+		v.known[req.TicketHash] = true
+		v.mu.Unlock()
+		if held {
+			v.replyErr(w, vspd.ErrFeeAlreadyReceived)
+			return
+		}
 		split, ticket := decodeTx(t, req.ParentHex), decodeTx(t, req.TicketHex)
 		var feeOut int64
 		for i, out := range split.TxOut {
@@ -706,7 +731,16 @@ func newFakeVSP(t *testing.T, n *tNode) *fakeVSP {
 		body := v.body(r)
 		var req vspd.PayFeeRequest
 		_ = json.Unmarshal(body, &req)
+		if v.refused(w, "payfee") {
+			return
+		}
 		tx := decodeTx(t, req.FeeTx)
+		v.mu.Lock()
+		onPayFee := v.onPayFee
+		v.mu.Unlock()
+		if onPayFee != nil {
+			onPayFee()
+		}
 		_, err := n.call("sendrawtransaction", req.FeeTx)
 		if err != nil {
 			// A retry may post the same fee tx again; the node holding it is
@@ -716,6 +750,9 @@ func newFakeVSP(t *testing.T, n *tNode) *fakeVSP {
 			}
 		}
 		v.mu.Lock()
+		if old := v.feeTx[req.TicketHash]; old != nil && old.TxHash() != tx.TxHash() {
+			t.Errorf("ticket %s: the fee tx changed", req.TicketHash)
+		}
 		v.feeTx[req.TicketHash] = tx
 		v.feeErr[req.TicketHash] = err
 		v.mu.Unlock()
@@ -725,14 +762,32 @@ func newFakeVSP(t *testing.T, n *tNode) *fakeVSP {
 		body := v.body(r)
 		var req vspd.TicketStatusRequest
 		_ = json.Unmarshal(body, &req)
+		if v.refused(w, "ticketstatus") {
+			return
+		}
 		v.mu.Lock()
-		tx := v.feeTx[req.TicketHash]
+		tx, known := v.feeTx[req.TicketHash], v.known[req.TicketHash]
 		v.mu.Unlock()
+		if !known {
+			v.replyErr(w, vspd.ErrUnknownTicket)
+			return
+		}
 		resp := vspd.TicketStatusResponse{Timestamp: time.Now().Unix(), FeeTxStatus: "none", Request: body}
 		if tx != nil {
-			resp.FeeTxStatus, resp.FeeTxHash = "broadcast", tx.TxHash().String()
+			// As vspd answers until the ticket has its confirmations.
+			resp.FeeTxStatus, resp.FeeTxHash = "received", tx.TxHash().String()
 		}
 		v.reply(w, resp)
+	})
+	mux.HandleFunc("/api/v3/setvotechoices", func(w http.ResponseWriter, r *http.Request) {
+		body := v.body(r)
+		v.mu.Lock()
+		onVote := v.onVote
+		v.mu.Unlock()
+		if onVote != nil {
+			onVote()
+		}
+		v.reply(w, vspd.SetVoteChoicesResponse{Timestamp: time.Now().Unix(), Request: body})
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -759,6 +814,38 @@ func (v *fakeVSP) reply(w http.ResponseWriter, resp any) {
 	b, _ := json.Marshal(resp)
 	w.Header().Set("VSP-Server-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(v.priv, b)))
 	_, _ = w.Write(b)
+}
+
+func (v *fakeVSP) replyErr(w http.ResponseWriter, code vspd.ErrorCode) {
+	b, _ := json.Marshal(vspd.ErrorResponse{Code: code, Message: code.DefaultMessage()})
+	w.WriteHeader(code.HTTPStatus())
+	_, _ = w.Write(b)
+}
+
+// refused records a request to the endpoint, and answers it with an error if
+// the endpoint is the failing one.
+func (v *fakeVSP) refused(w http.ResponseWriter, endpoint string) bool {
+	v.mu.Lock()
+	v.calls[endpoint] = true
+	failing := v.failing == endpoint
+	v.mu.Unlock()
+	if failing {
+		v.replyErr(w, vspd.ErrInternalError)
+	}
+	return failing
+}
+
+// asked reports whether the endpoint got a request.
+func (v *fakeVSP) asked(endpoint string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.calls[endpoint]
+}
+
+func (v *fakeVSP) setFailing(endpoint string) {
+	v.mu.Lock()
+	v.failing = endpoint
+	v.mu.Unlock()
 }
 
 func (v *fakeVSP) setQuote(quote func(feeOut int64) int64) {
@@ -848,6 +935,403 @@ func TestSimnetDustVSPFee(t *testing.T) {
 	if len(feeTx.TxOut) != 1 {
 		t.Fatalf("VSP fee tx %s has %d outputs, want the fee only", feeTx.TxHash(), len(feeTx.TxOut))
 	}
+}
+
+// TestSimnetTicketBuyerLock: a ticket buyer stopped while its purchase, or a
+// manual one, is still paying the VSP fee leaves the wallet unlocked until that
+// purchase ends, and locked after.
+func TestSimnetTicketBuyerLock(t *testing.T) {
+	n := startNode(t)
+	n.mine(int(tParams.StakeEnabledHeight) + 4)
+	v := newFakeVSP(t, n)
+	v.setFee(10000)
+
+	for _, manual := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manual=%v", manual), func(t *testing.T) {
+			w := newSkarbWallet(t, n)
+			const coin = 1e8
+			n.fund(t, w, coin, 0) // the split's
+			n.fund(t, w, coin, 0) // the fee's
+			p, err := w.TicketPrice()
+			if err != nil {
+				t.Fatal(err)
+			}
+			keep := 2*int64(coin) - p.TicketPrice*3/2 // leaves one ticket to buy
+			if manual {
+				keep = 2 * coin // leaves none
+			}
+			w.SetAutoTicketsBuyerConfig(v.url, 0, keep)
+
+			paying, pay := make(chan struct{}, 10), make(chan struct{})
+			payNow := sync.OnceFunc(func() { close(pay) })
+			defer payNow()
+			v.mu.Lock()
+			v.onPayFee = func() { paying <- struct{}{}; <-pay }
+			before := len(v.feeTx)
+			v.mu.Unlock()
+
+			if !w.IsLocked() {
+				t.Fatal("wallet unlocked before the test")
+			}
+			if err := w.StartTicketBuyer(tPass); err != nil {
+				t.Fatal(err)
+			}
+			bought := make(chan error, 1)
+			if manual {
+				go func() {
+					_, err := w.PurchaseTickets(0, 1, v.url, tPass, v.pub)
+					bought <- err
+				}()
+			} else {
+				bought <- nil
+			}
+			waitFor(t, "VSP fee sent", 60*time.Second, func() bool {
+				if !manual {
+					n.mine(1) // the buyer buys at a new block
+				}
+				select {
+				case <-paying:
+					return true
+				case <-time.After(2 * time.Second):
+					return false
+				}
+			})
+			if err := w.StopAutoTicketsPurchase(); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(2 * time.Second) // an idle run ends well within it
+			if w.IsLocked() {
+				t.Error("wallet locked with a VSP fee being paid")
+			}
+			payNow()
+			if err := <-bought; err != nil {
+				t.Errorf("manual purchase: %v", err)
+			}
+			// The stopped run may have asked before the fee was paid; it asks
+			// again after a minute.
+			waitFor(t, "wallet locked", 90*time.Second, w.IsLocked)
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			if got := len(v.feeTx) - before; got != 1 {
+				t.Errorf("%d VSP fees paid, want 1", got)
+			}
+			for ticket, err := range v.feeErr {
+				if err != nil {
+					t.Errorf("fee of ticket %s: the node rejects it: %v", ticket, err)
+				}
+			}
+		})
+	}
+}
+
+// TestSimnetTicketLock: a manual purchase locks the wallet again only if it had
+// unlocked it, and a ticket buyer whose run ends by itself locks the wallet and
+// is no longer active.
+func TestSimnetTicketLock(t *testing.T) {
+	n := startNode(t)
+	n.mine(int(tParams.StakeEnabledHeight) + 4)
+	w := newSkarbWallet(t, n)
+	n.fund(t, w, 1e8, 0)
+	n.fund(t, w, 1e8, 0)
+	buy := func() {
+		t.Helper()
+		if _, err := w.PurchaseTickets(0, 1, "", tPass, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buy()
+	if !w.IsLocked() {
+		t.Error("wallet left unlocked after a purchase unlocked it")
+	}
+	if err := w.UnlockWallet(tPass); err != nil {
+		t.Fatal(err)
+	}
+	buy()
+	if w.IsLocked() {
+		t.Error("a purchase locked a wallet it had not unlocked")
+	}
+	w.LockWallet()
+
+	w.SetAutoTicketsBuyerConfig("", 99, 0) // no such account: the run fails at a new block
+	if err := w.StartTicketBuyer(tPass); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the run's end", 60*time.Second, func() bool {
+		n.mine(1)
+		time.Sleep(time.Second)
+		return !w.IsAutoTicketsPurchaseActive()
+	})
+	waitFor(t, "wallet locked", 10*time.Second, w.IsLocked)
+}
+
+// TestSimnetVSPFeeHold: when the VSP fee of a ticket buyer's ticket fails, the
+// wallet stays unlocked after the buyer's stop, so that its own retry pays the
+// fee, and is locked once the VSP has it.
+func TestSimnetVSPFeeHold(t *testing.T) {
+	for _, failing := range []string{"feeaddress", "payfee"} {
+		t.Run(failing, func(t *testing.T) {
+			t.Parallel()
+			n := startNode(t)
+			n.mine(int(tParams.StakeEnabledHeight) + 4)
+			v := newFakeVSP(t, n)
+			v.setFee(10000)
+			v.setFailing(failing)
+			w := newSkarbWallet(t, n)
+			const coin = 1e8
+			n.fund(t, w, coin, 0) // the split's
+			n.fund(t, w, coin, 0) // the fee's
+			n.fund(t, w, coin, 0) // the send's
+			p, err := w.TicketPrice()
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.SetAutoTicketsBuyerConfig(v.url, 0, 3*int64(coin)-p.TicketPrice*3/2) // leaves one ticket to buy
+			if err := w.StartTicketBuyer(tPass); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "a failed fee", 120*time.Second, func() bool {
+				n.mine(1) // the buyer buys at a new block
+				time.Sleep(2 * time.Second)
+				return v.asked(failing)
+			})
+			if err := w.StopAutoTicketsPurchase(); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(75 * time.Second) // past the first time the wait asks again
+			if w.IsLocked() {
+				t.Fatal("wallet locked with a VSP fee unpaid")
+			}
+			if err := w.NewUnsignedTx(0, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.AddSendDestination(0, n.addr.String(), 1e6, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, pass := range []string{"wrong pass", tPass + " "} { // a send takes the passphrase as typed
+				if _, err := w.Broadcast(pass, ""); err == nil || err.Error() != utils.ErrInvalidPassphrase {
+					t.Errorf("send with passphrase %q: %v", pass, err)
+				}
+			}
+			if w.IsLocked() {
+				t.Fatal("a send with a wrong passphrase locked the wallet")
+			}
+			v.setFailing("")
+			// The wallet retries within 2 minutes while the ticket is unmined.
+			waitFor(t, "the fee paid", 5*time.Minute, func() bool {
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				return len(v.feeTx) == 1
+			})
+			v.mu.Lock()
+			for ticket, err := range v.feeErr {
+				if err != nil {
+					t.Errorf("fee tx of ticket %s: %v", ticket, err)
+				}
+			}
+			v.mu.Unlock()
+			waitFor(t, "wallet locked", 90*time.Second, w.IsLocked) // asked every minute
+		})
+	}
+}
+
+// TestSimnetManualFeeNoHold: a manual purchase whose VSP fee failed locks the
+// wallet at once, and its fee does not keep the wallet unlocked after a ticket
+// buyer's run either.
+func TestSimnetManualFeeNoHold(t *testing.T) {
+	n := startNode(t)
+	n.mine(int(tParams.StakeEnabledHeight) + 4)
+	v := newFakeVSP(t, n)
+	v.setFee(10000)
+	v.setFailing("payfee")
+	w := newSkarbWallet(t, n)
+	n.fund(t, w, 1e8, 0) // the split's
+	n.fund(t, w, 1e8, 0) // the fee's
+	if hashes, err := w.PurchaseTickets(0, 1, v.url, tPass, v.pub); len(hashes) != 1 || err == nil {
+		t.Fatalf("%d tickets bought, error %v, want 1 with its fee failed", len(hashes), err)
+	}
+	if !w.IsLocked() {
+		t.Error("wallet left unlocked by a manual purchase whose fee failed")
+		w.LockWallet()
+	}
+	w.SetAutoTicketsBuyerConfig("", 0, 1e12) // buys nothing
+	if err := w.StartTicketBuyer(tPass); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.StopAutoTicketsPurchase(); err != nil {
+		t.Fatal(err)
+	}
+	client, err := w.VSPClient(0, v.url, v.pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(client.TrackedTickets()); got != 1 {
+		t.Fatalf("%d fees being retried, want the manual purchase's", got)
+	}
+	waitFor(t, "wallet locked", 20*time.Second, w.IsLocked)
+}
+
+// TestSimnetVoteChoiceLock: a vote choice sent to a VSP locks the wallet it
+// unlocked, but not under a ticket buyer started meanwhile.
+func TestSimnetVoteChoiceLock(t *testing.T) {
+	n := startNode(t)
+	n.mine(int(tParams.StakeEnabledHeight) + 4)
+	v := newFakeVSP(t, n)
+	v.setFee(10000)
+	w := newSkarbWallet(t, n)
+	n.fund(t, w, 1e8, 0) // the split's
+	n.fund(t, w, 1e8, 0) // the fee's
+	hashes, err := w.PurchaseTickets(0, 1, v.url, tPass, v.pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, agendas := wallet.CurrentAgendas(tParams)
+	vote := func(onVote func()) {
+		t.Helper()
+		sent := false
+		v.mu.Lock()
+		v.onVote = func() { sent = true; onVote() }
+		v.mu.Unlock()
+		if err := w.SetVoteChoiceWithPassphrase(agendas[0].Vote.Id, "yes", hashes[0].String(), tPass); err != nil {
+			t.Fatal(err)
+		}
+		if !sent {
+			t.Fatal("the VSP got no vote choice")
+		}
+	}
+	vote(func() {})
+	if !w.IsLocked() {
+		t.Error("wallet left unlocked after a vote choice")
+		w.LockWallet()
+	}
+	w.SetAutoTicketsBuyerConfig("", 0, 1e12) // buys nothing
+	vote(func() {
+		if err := w.StartTicketBuyer(tPass); err != nil {
+			t.Error(err)
+		}
+	})
+	if w.IsLocked() {
+		t.Error("a vote choice locked the wallet under the ticket buyer")
+	}
+	if err := w.StopAutoTicketsPurchase(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "wallet locked", 20*time.Second, w.IsLocked)
+}
+
+// TestSimnetVSPFeeAccount: the recovery an unlock starts pays a ticket's VSP
+// fee from the account that bought the ticket, not from the ticket buyer's.
+func TestSimnetVSPFeeAccount(t *testing.T) {
+	n := startNode(t)
+	n.mine(int(tParams.StakeEnabledHeight) + 4)
+	v := newFakeVSP(t, n)
+	v.setFee(10000)
+	w := newSkarbWallet(t, n)
+	acct, err := w.CreateNewAccount("second", tPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fundSecond := func() {
+		t.Helper()
+		addr, err := w.CurrentAddress(acct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx := n.pay(addr, 1e8, 0)
+		hash := tx.TxHash()
+		n.mineTx(hash.String())
+		n.mine(int(w.RequiredConfirmations()) - 1)
+		n.syncedTo(t, w)
+		minedIn(t, w, hash.String())
+	}
+	other := n.fund(t, w, 1e8, 0)
+	fundSecond()
+	// The split takes the account's only coin, so the fee fails.
+	hashes, err := w.PurchaseTickets(acct, 1, v.url, tPass, v.pub)
+	if len(hashes) != 1 || err == nil {
+		t.Fatalf("%d tickets bought, error %v, want 1 with its fee failed", len(hashes), err)
+	}
+	n.mineTx(hashes[0].String()) // here the recovery sees only the tip block's tickets
+	n.syncedTo(t, w)
+	minedIn(t, w, hashes[0].String())
+	w.SaveLastUsedVSP(v.url)
+	if err := w.UnlockWallet(tPass); err != nil {
+		t.Fatal(err)
+	}
+	defer w.LockWallet()
+	_ = w.RecoverUnregisteredVSPTickets() // the fee still has no coin
+	buyers, err := w.VSPClient(0, v.url, v.pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(buyers.TrackedTickets()); got != 0 {
+		t.Errorf("%d fees to be paid from account 0, want none", got)
+	}
+	fundSecond()
+	if err := w.ProcessUnpaidVSPTickets(); err != nil {
+		t.Fatal(err)
+	}
+	feeTx, err := v.paid(t, hashes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spends(feeTx, other) {
+		t.Error("the fee was paid from account 0")
+	}
+}
+
+// TestSimnetPurchaseDuringSend: a purchase that starts while a send has the
+// wallet unlocked does not leave it unlocked.
+func TestSimnetPurchaseDuringSend(t *testing.T) {
+	n := startNode(t)
+	n.mine(int(tParams.StakeEnabledHeight) + 4)
+	w := newSkarbWallet(t, n)
+	for range 3 {
+		n.fund(t, w, 1e8, 0)
+	}
+	if err := w.NewUnsignedTx(0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddSendDestination(0, n.addr.String(), 1e6, false); err != nil {
+		t.Fatal(err)
+	}
+	// The send saves its transaction before it returns, which waits for the
+	// store's one writer.
+	batch, err := w.GetWalletDataDb().BeginBatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endSend := sync.OnceFunc(func() { _ = batch.Rollback() })
+	defer endSend()
+	sent := make(chan error, 1)
+	go func() {
+		_, err := w.Broadcast(tPass, "")
+		sent <- err
+	}()
+	waitFor(t, "the send's unlock", 20*time.Second, func() bool { return !w.IsLocked() })
+	bought := make(chan error, 1)
+	go func() {
+		_, err := w.PurchaseTickets(0, 1, "", tPass, nil)
+		bought <- err
+	}()
+	// The purchase needs the store too, and waits for it in the wallet's own
+	// PurchaseTickets, which Skarb calls after the unlock.
+	waitFor(t, "the purchase's unlock", 20*time.Second, func() bool {
+		buf := make([]byte, 1<<20)
+		return bytes.Contains(buf[:runtime.Stack(buf, true)], []byte("wallet.(*Wallet).PurchaseTickets("))
+	})
+	select {
+	case err := <-sent:
+		t.Fatalf("the send ended before the purchase's unlock: %v", err)
+	default:
+	}
+	endSend()
+	if err := <-sent; err != nil {
+		t.Errorf("send: %v", err)
+	}
+	if err := <-bought; err != nil {
+		t.Errorf("purchase: %v", err)
+	}
+	waitFor(t, "wallet locked", 10*time.Second, w.IsLocked)
 }
 
 // tVoter is a wallet synced to the node over RPC that votes the tickets it
