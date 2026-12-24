@@ -230,10 +230,10 @@ func (mgr *AssetsManager) PostFirstBond(symbol string, atoms uint64, startupPass
 	// status read after the one before.
 	mgr.firstBond.Lock()
 	defer mgr.firstBond.Unlock()
-	// A turn-on looks the account up too, which must not run beside the post's
-	// own lookup. It does so only on a core it started under this lock, so none
-	// starts on c later, and the lock is not held through the post: a quit
-	// waits for it.
+	// A turn-on, or a start finishing one, looks the account up too, which must
+	// not run beside the post's own lookup. Each starts a core of its own and
+	// holds this lock until its lookup is done, so none starts on c later. Not
+	// held through the post: a quit waits for this lock.
 	if !mgr.dex.turnOn.TryLock() {
 		return ErrTradingTurningOn
 	}

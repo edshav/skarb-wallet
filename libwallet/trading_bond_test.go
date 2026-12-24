@@ -560,7 +560,7 @@ func TestFirstBondDuringTurnOn(t *testing.T) {
 		t.Errorf("a first bond after the turn-on, trading not running: %v, want ErrTradingNotRunning", err)
 	}
 	if !mgr.dex.turnOn.TryLock() {
-		t.Fatal("the first bond kept the turn-on lock")
+		t.Error("the first bond kept the turn-on lock")
 	}
-	mgr.dex.turnOn.Unlock()
+	mgr.dex.turnOn.Unlock() // also a kept one, which Shutdown would wait for
 }
