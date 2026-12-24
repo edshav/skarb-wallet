@@ -571,8 +571,7 @@ func (mgr *AssetsManager) resetForDelete(walletID int, privPass, startupPass str
 	if !ok {
 		return errors.New(utils.ErrNotExist)
 	}
-	// The delete's own check, which takes the passphrase untrimmed: one it
-	// refuses must not get past this one.
+	// The delete's own check: a passphrase it refuses must not get past this one.
 	if err := w.Wallet.UnlockWallet(privPass); err != nil {
 		return err
 	}
