@@ -318,14 +318,14 @@ func (asset *Asset) pushVoteChoicesToVSPs(ctx context.Context, ticketHash *chain
 	}
 
 	// Signing the VSP request needs the ticket's commitment key.
+	defer asset.holdUnlock()()
 	if asset.IsLocked() {
 		if passphrase == "" {
 			return ErrVSPUnlockRequired
 		}
-		if err := asset.UnlockWallet(passphrase); err != nil {
+		if err := asset.unlockHeld(passphrase); err != nil {
 			return utils.TranslateError(err)
 		}
-		defer asset.LockWallet()
 	}
 
 	var loadFailed, pushFailed int

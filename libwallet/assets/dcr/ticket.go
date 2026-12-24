@@ -149,6 +149,57 @@ func (asset *Asset) TicketPrice() (*TicketPriceResponse, error) {
 	return resp, nil
 }
 
+// holdUnlock counts work that needs the wallet unlocked (a send, a ticket
+// purchase, a ticket buyer run) until release is called. The last release
+// locks the wallet if unlockHeld had unlocked it, so work that ends does not
+// lock the wallet under other work.
+func (asset *Asset) holdUnlock() (release func()) {
+	asset.unlockHoldMu.Lock()
+	defer asset.unlockHoldMu.Unlock()
+	asset.unlockHolds++
+	return func() {
+		asset.unlockHoldMu.Lock()
+		defer asset.unlockHoldMu.Unlock()
+		asset.unlockHolds--
+		if asset.unlockHolds == 0 && asset.heldUnlock {
+			asset.heldUnlock = false
+			asset.Wallet.LockWallet()
+		}
+	}
+}
+
+// unlockHeld unlocks the wallet for the caller's holdUnlock hold, or checks the
+// passphrase if it is unlocked already.
+func (asset *Asset) unlockHeld(passphrase string) error {
+	return asset.unlockHeldWith(asset.UnlockWallet, strings.TrimSpace(passphrase))
+}
+
+// unlockHeldWith is unlockHeld with the unlock function to use.
+func (asset *Asset) unlockHeldWith(unlock func(string) error, passphrase string) error {
+	asset.unlockHoldMu.Lock()
+	defer asset.unlockHoldMu.Unlock()
+	wasLocked := asset.IsLocked()
+	if !wasLocked && asset.HasWalletSeed() {
+		// With a wrong passphrase unlock would lock the wallet under the work
+		// that holds it; the seed check does not.
+		return asset.CheckPassphrase(passphrase)
+	}
+	if err := unlock(passphrase); err != nil {
+		return err
+	}
+	asset.heldUnlock = asset.heldUnlock || wasLocked
+	return nil
+}
+
+// LockWallet locks the wallet at once, whatever holds it unlocked. Who unlocks
+// it next decides whether the holds left lock it.
+func (asset *Asset) LockWallet() {
+	asset.unlockHoldMu.Lock()
+	defer asset.unlockHoldMu.Unlock()
+	asset.heldUnlock = false
+	asset.Wallet.LockWallet()
+}
+
 // PurchaseTickets purchases tickets from the asset.
 // Returns a slice of hashes for tickets purchased.
 //
@@ -194,13 +245,10 @@ func (asset *Asset) PurchaseTickets(account, numTickets int32, vspHost, passphra
 		return nil, err
 	}
 
-	wasLocked := asset.IsLocked()
-	err = asset.UnlockWallet(passphrase)
+	defer asset.holdUnlock()()
+	err = asset.unlockHeld(passphrase)
 	if err != nil {
 		return nil, utils.TranslateError(err)
-	}
-	if wasLocked {
-		defer asset.LockWallet()
 	}
 
 	// The VSP fee flow moved from FeePercent/Process callbacks to passing the
@@ -668,12 +716,10 @@ func (asset *Asset) StartTicketBuyer(passphrase string) error {
 		return errors.New("Ticket buyer already running")
 	}
 
-	// Validate the passphrase.
-	if len(passphrase) > 0 && asset.IsLocked() {
-		err := asset.UnlockWallet(passphrase)
-		if err != nil {
-			return utils.TranslateError(err)
-		}
+	defer asset.holdUnlock()()
+
+	if err := asset.unlockHeld(passphrase); err != nil {
+		return utils.TranslateError(err)
 	}
 
 	ctx, cancel := asset.ShutdownContextWithCancel()
@@ -712,10 +758,17 @@ func (asset *Asset) StartTicketBuyer(passphrase string) error {
 	// otherwise IsAutoTicketsPurchaseActive() (which just checks this field !=
 	// nil) would report it running with no goroutine and wedge future starts.
 	asset.cancelAutoTicketBuyerMu.Lock()
+	if asset.cancelAutoTicketBuyer != nil { // started meanwhile
+		asset.cancelAutoTicketBuyerMu.Unlock()
+		cancel()
+		return errors.New("Ticket buyer already running")
+	}
 	asset.cancelAutoTicketBuyer = cancel
 	asset.cancelAutoTicketBuyerMu.Unlock()
 
+	release := asset.holdUnlock() // the run's own
 	go func() {
+		defer release()
 		log.Infof("[%d] Running ticket buyer", asset.ID)
 		if err := asset.RecoverUnregisteredVSPTickets(); err != nil {
 			log.Warnf("[%d] Recover unregistered VSP tickets: %v", asset.ID, err)
@@ -729,25 +782,22 @@ func (asset *Asset) StartTicketBuyer(passphrase string) error {
 			}
 		}
 
-		if err := asset.StopAutoTicketsPurchase(); err != nil {
-			log.Errorf("[%d] Stopping auto ticket purchase errored: %v", asset.ID, err)
+		// A run that was stopped is no longer the current one: a new run may
+		// have started since.
+		asset.cancelAutoTicketBuyerMu.Lock()
+		defer asset.cancelAutoTicketBuyerMu.Unlock()
+		if ctx.Err() == nil {
+			cancel()
+			asset.cancelAutoTicketBuyer = nil
 		}
 	}()
 
 	return nil
 }
 
-// runTicketBuyer executes the ticket buyer. If the private passphrase is
-// incorrect, or ever becomes incorrect due to a wallet passphrase change,
-// runTicketBuyer exits with an errors.Passphrase error.
+// runTicketBuyer executes the ticket buyer with the passphrase that
+// StartTicketBuyer validated.
 func (asset *Asset) runTicketBuyer(ctx context.Context, passphrase string, cfg *TicketBuyerConfig) error {
-	if len(passphrase) > 0 && asset.IsLocked() {
-		err := asset.UnlockWallet(passphrase)
-		if err != nil {
-			return utils.TranslateError(err)
-		}
-	}
-
 	c := asset.Internal().DCR.NtfnServer.MainTipChangedNotifications()
 	defer c.Done()
 
@@ -890,7 +940,7 @@ func (asset *Asset) buyTickets(ctx context.Context, passphrase string, sdiff dcr
 	}
 
 	if len(passphrase) > 0 && asset.IsLocked() {
-		err := asset.UnlockWallet(passphrase)
+		err := asset.unlockHeld(passphrase)
 		if err != nil {
 			return utils.TranslateError(err)
 		}

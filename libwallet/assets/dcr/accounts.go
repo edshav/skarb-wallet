@@ -294,12 +294,11 @@ func (asset *Asset) blockCreationTime(ctx context.Context, height int32) time.Ti
 }
 
 func (asset *Asset) CreateNewAccount(accountName, privPass string) (int32, error) {
-	err := asset.UnlockWallet(privPass)
+	defer asset.holdUnlock()()
+	err := asset.unlockHeld(privPass)
 	if err != nil {
 		return -1, err
 	}
-
-	defer asset.LockWallet()
 
 	return asset.NextAccount(accountName)
 }

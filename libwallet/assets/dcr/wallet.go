@@ -32,6 +32,11 @@ type Asset struct {
 	cancelAutoTicketBuyer   context.CancelFunc `json:"-"`
 	cancelAutoTicketBuyerMu sync.RWMutex
 
+	// See holdUnlock.
+	unlockHoldMu sync.Mutex
+	unlockHolds  int
+	heldUnlock   bool // unlockHeld unlocked the wallet
+
 	TxAuthoredInfo *TxAuthor
 
 	// VSP data (restored with the staking section). vspClients is lazily

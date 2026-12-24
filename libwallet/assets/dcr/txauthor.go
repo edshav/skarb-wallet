@@ -7,7 +7,6 @@ import (
 	stdErrors "errors"
 	"fmt"
 	"math/big"
-	"time"
 
 	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
 	"github.com/monetarium/monetarium-node/cointype"
@@ -625,21 +624,19 @@ func (asset *Asset) Broadcast(privatePassphrase, transactionLabel string) (strin
 		return "", err
 	}
 
-	lock := make(chan time.Time, 1)
-	defer func() {
-		lock <- time.Time{}
-	}()
-
+	defer asset.holdUnlock()()
 	ctx, _ := asset.ShutdownContextWithCancel()
-	err = asset.Internal().DCR.Unlock(ctx, []byte(privatePassphrase), lock)
+	// The embedded wallet's unlock: asset.UnlockWallet also starts a VSP
+	// recovery, and trims the passphrase.
+	err = asset.unlockHeldWith(asset.Wallet.UnlockWallet, privatePassphrase)
 	if err != nil {
 		log.Error(err)
 		return "", errors.New(utils.ErrInvalidPassphrase)
 	}
 	// A whole-wallet unlock leaves an account with its own passphrase (the
-	// trading account) locked; the lock above relocks it with the rest, unless
-	// the wallet was already unlocked with no time limit (the ticket buyer):
-	// then it stays unlocked, as the DEX client keeps it anyway.
+	// trading account) locked; the release above relocks it with the rest,
+	// unless the wallet was already unlocked (the ticket buyer): then it stays
+	// unlocked, as the DEX client keeps it anyway.
 	if own, err := dcrw.AccountHasPassphrase(ctx, srcAcct); err == nil && own {
 		if err := dcrw.UnlockAccount(ctx, srcAcct, []byte(privatePassphrase)); err != nil {
 			log.Error(err)

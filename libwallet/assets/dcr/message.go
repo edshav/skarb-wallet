@@ -8,11 +8,11 @@ import (
 )
 
 func (asset *Asset) SignMessage(passphrase, address, message string) ([]byte, error) {
-	err := asset.UnlockWallet(passphrase)
+	defer asset.holdUnlock()()
+	err := asset.unlockHeld(passphrase)
 	if err != nil {
 		return nil, utils.TranslateError(err)
 	}
-	defer asset.LockWallet()
 
 	return asset.signMessage(address, message)
 }
