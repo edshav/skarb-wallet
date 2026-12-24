@@ -118,16 +118,6 @@ const (
 	HeadersRescanSyncStage    = utils.HeadersRescanSyncStage
 )
 
-func (asset *Asset) initActiveSyncData() {
-	asset.syncData.mu.Lock()
-	asset.syncData.activeSyncData = &activeSyncData{
-		syncStage: InvalidSyncStage,
-
-		scanStartHeight: -1,
-	}
-	asset.syncData.mu.Unlock()
-}
-
 func (asset *Asset) IsSyncProgressListenerRegisteredFor(uniqueIdentifier string) bool {
 	asset.syncData.mu.RLock()
 	_, exists := asset.syncData.syncProgressListeners[uniqueIdentifier]
@@ -259,13 +249,6 @@ func (asset *Asset) SpvSync() error {
 		return errors.New(utils.ErrInvalidPeers)
 	}
 
-	// init activeSyncData to be used to hold data used
-	// to calculate sync estimates only during sync
-	asset.initActiveSyncData()
-
-	asset.waitingForHeaders = true
-	asset.syncing = true
-
 	// Drop a stale peers.json before constructing the addrmgr. The on-disk
 	// format moved between dcrd versions; older caches deserialise as
 	// "unsupported IP type 0" and the addrmgr starts empty anyway. Removing
@@ -294,11 +277,24 @@ func (asset *Asset) SpvSync() error {
 	ctx, cancel := asset.ShutdownContextWithCancel()
 
 	asset.syncData.mu.Lock()
+	// Again, with the lock held: another call may have started a sync since.
+	if asset.syncData.syncing || asset.syncData.synced {
+		asset.syncData.mu.Unlock()
+		cancel()
+		return errors.New(utils.ErrSyncAlreadyInProgress)
+	}
+	asset.waitingForHeaders = true
+	asset.syncing = true
 	asset.syncData.restartSyncRequested = false
 	asset.syncData.syncing = true
 	asset.syncData.cancelSync = cancel
 	asset.syncData.syncCanceled = make(chan struct{})
-	asset.syncData.activeSyncData.syncer = syncer
+	// holds data used to calculate sync estimates only during sync
+	asset.syncData.activeSyncData = &activeSyncData{
+		syncer:          syncer,
+		syncStage:       InvalidSyncStage,
+		scanStartHeight: -1,
+	}
 	asset.syncData.mu.Unlock()
 
 	for _, listener := range asset.syncProgressListeners() {
@@ -329,9 +325,7 @@ func (asset *Asset) SpvSync() error {
 			}
 		}
 
-		// Close the syncer channel after the syncer.Run stops.
-		close(asset.syncData.syncCanceled)
-		// reset sync variables
+		// reset sync variables and close the sync's channel
 		asset.resetSyncData()
 	}()
 	return nil
@@ -343,12 +337,19 @@ func (asset *Asset) RestartSpvSync() error {
 	asset.syncData.mu.Unlock()
 
 	asset.CancelSync() // necessary to unset the network backend.
+	// The end of a restored wallet's first sync locked it. Synced locked, it
+	// would skip its account discovery and still be marked as done, so sync
+	// stays off, for the switch to ask for the password again.
+	if !asset.ContainsDiscoveredAccounts() && asset.IsLocked() {
+		return errors.New(utils.ErrWalletLocked)
+	}
 	return asset.SpvSync()
 }
 
 func (asset *Asset) CancelSync() {
+	// Both at once: the sync may end, and another start, while this waits.
 	asset.syncData.mu.RLock()
-	cancelSync := asset.syncData.cancelSync
+	cancelSync, syncCanceled := asset.syncData.cancelSync, asset.syncData.syncCanceled
 	asset.syncData.mu.RUnlock()
 
 	if cancelSync != nil {
@@ -369,7 +370,7 @@ func (asset *Asset) CancelSync() {
 		cancelSync()
 
 		// When sync terminates and syncer.Run returns, we will get notified on this channel.
-		<-asset.syncData.syncCanceled
+		<-syncCanceled
 	}
 	asset.waitTxListeners()
 

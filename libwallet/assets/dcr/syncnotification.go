@@ -613,16 +613,19 @@ func (asset *Asset) resetSyncData() {
 	// resetting sync data.
 	asset.stopUpdatingAddressDiscoveryProgress()
 
+	// Before the sync reads as ended: a later sync may need the wallet unlocked.
+	asset.waitingForHeaders = true
+	asset.LockWallet() // lock wallet if previously unlocked to perform account discovery.
+
+	// One step: whoever waits on the channel finds the sync gone.
 	asset.syncData.mu.Lock()
 	asset.syncData.syncing = false
 	asset.syncData.synced = false
 	asset.syncData.cancelSync = nil
+	close(asset.syncData.syncCanceled)
 	asset.syncData.syncCanceled = nil
 	asset.syncData.activeSyncData = nil
 	asset.syncData.mu.Unlock()
-
-	asset.waitingForHeaders = true
-	asset.LockWallet() // lock wallet if previously unlocked to perform account discovery.
 }
 
 func (asset *Asset) syncedWallet(synced bool) {

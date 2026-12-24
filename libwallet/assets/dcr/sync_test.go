@@ -52,8 +52,8 @@ func syncRunning(asset *Asset) {
 	asset.syncData.mu.Unlock()
 }
 
-// pinTxListeners starts n transaction listeners, as the sync does on each
-// Synced call, and gives them a transaction paying the wallet. Each takes
+// pinTxListeners starts n transaction listeners, as a sync starts one once it
+// is synced, and gives them a transaction paying the wallet. Each takes
 // notificationListenersMu to notify, right after it saves the tx: held here,
 // they stop there with the tx's batch in hand until release.
 func pinTxListeners(t *testing.T, asset *Asset, n int) (release func()) {
@@ -139,8 +139,8 @@ func TestCancelSyncWaitsForTxListener(t *testing.T) {
 	}
 }
 
-// TestCancelSyncGivesUp checks the wait's bound with two listeners, as a
-// sync that lost sync and regained it leaves, both busy past it: CancelSync
+// TestCancelSyncGivesUp checks the wait's bound with two listeners, a sync's
+// and one left by the sync before it, both busy past it: CancelSync
 // waits, then gives up on both at once, and a second cancel does not wait for
 // them again.
 func TestCancelSyncGivesUp(t *testing.T) {
@@ -218,5 +218,125 @@ func TestShutdownContextsApart(t *testing.T) {
 	other.Shutdown()
 	if kept.Err() != nil {
 		t.Error("a context is canceled with its wallet still running")
+	}
+}
+
+// startSync starts a real SPV sync, on simnet with no peers.
+func startSync(t *testing.T, asset *Asset) {
+	t.Helper()
+	if err := asset.SpvSync(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// restartSync runs RestartSpvSync, which must start a new sync within 10
+// seconds.
+func restartSync(t *testing.T, asset *Asset) {
+	t.Helper()
+	restarted := make(chan error, 1)
+	go func() { restarted <- asset.RestartSpvSync() }()
+	select {
+	case err := <-restarted:
+		if err != nil {
+			t.Fatalf("restart refused: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the restart still waits for the sync to end")
+	}
+}
+
+// waitClosed waits for c, for up to 10 seconds.
+func waitClosed(t *testing.T, c <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-c:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+// waitFor polls until ok, for up to 10 seconds.
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+// TestCancelSyncOfEndingSync: CancelSync returns when the sync ends, and its
+// state is cleared, right after the cancel, before CancelSync waits.
+func TestCancelSyncOfEndingSync(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	startSync(t, asset)
+	asset.syncData.mu.Lock()
+	cancel := asset.syncData.cancelSync
+	asset.syncData.cancelSync = func() {
+		cancel()
+		for asset.IsSyncing() {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	asset.syncData.mu.Unlock()
+	select {
+	case <-cancelSync(asset):
+	case <-time.After(10 * time.Second):
+		t.Fatal("CancelSync still waiting for a sync that has ended")
+	}
+}
+
+// TestRestartSpvSync: a restart is never refused because the sync it canceled
+// has not cleared its state yet.
+func TestRestartSpvSync(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	startSync(t, asset)
+	for range 50 {
+		restartSync(t, asset)
+	}
+}
+
+// TestRestartUndiscovered: a restart during a restored wallet's first sync
+// leaves sync off. A sync of the wallet, locked by then, would find no accounts.
+func TestRestartUndiscovered(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	asset.HasDiscoveredAccounts = false
+	if err := asset.UnlockWallet("pass"); err != nil {
+		t.Fatal(err)
+	}
+	startSync(t, asset)
+	if err := asset.RestartSpvSync(); err == nil {
+		t.Error("a locked wallet with accounts to discover was synced again")
+	}
+	if asset.IsConnectedToDecredNetwork() {
+		t.Error("sync is on after a refused restart")
+	}
+	// Unlocked again and with no sync to end, it can discover them.
+	if err := asset.UnlockWallet("pass"); err != nil {
+		t.Fatal(err)
+	}
+	restartSync(t, asset)
+}
+
+// TestSpvSyncOnce: of two SpvSync calls at once, one starts a sync and the
+// other is refused.
+func TestSpvSyncOnce(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	for range 20 {
+		errs := make(chan error, 2)
+		for range 2 {
+			go func() { errs <- asset.SpvSync() }()
+		}
+		started := 0
+		for range 2 {
+			if <-errs == nil {
+				started++
+			}
+		}
+		if started != 1 {
+			t.Fatalf("%d of 2 syncs started, want 1", started)
+		}
+		asset.CancelSync()
+		waitFor(t, "the sync to end", func() bool { return !asset.IsSyncing() })
 	}
 }
