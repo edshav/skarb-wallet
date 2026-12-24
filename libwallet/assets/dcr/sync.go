@@ -31,6 +31,7 @@ type SyncData struct {
 
 	synced       bool
 	syncing      bool
+	syncCtx      context.Context // the sync's; a gap-limit discovery ends with it
 	cancelSync   context.CancelFunc
 	cancelRescan context.CancelFunc
 	syncCanceled chan struct{}
@@ -287,6 +288,7 @@ func (asset *Asset) SpvSync() error {
 	asset.syncing = true
 	asset.syncData.restartSyncRequested = false
 	asset.syncData.syncing = true
+	asset.syncData.syncCtx = ctx
 	asset.syncData.cancelSync = cancel
 	asset.syncData.syncCanceled = make(chan struct{})
 	// holds data used to calculate sync estimates only during sync
@@ -308,6 +310,7 @@ func (asset *Asset) SpvSync() error {
 	// losing connection to all persistent peers.
 	go func() {
 		syncError := syncer.Run(ctx)
+		cancel() // ends a gap-limit discovery with its sync
 		// Log every exit reason so diagnosing "sync flips off" reports
 		// doesn't depend on stashed UI state. nil here means "errgroup.Wait
 		// returned without error" — usually a teardown via NoPeers that
@@ -541,38 +544,44 @@ func (asset *Asset) DiscoverUsage(gapLimit uint32) error {
 		return errors.E(utils.ErrNotConnected)
 	}
 
+	// rescan from genesis block. Todo: Allow users to supply rescanpoint.
+	dcrw := asset.Internal().DCR
+	startBlock := dcrw.ChainParams().GenesisHash
+
+	asset.syncData.mu.Lock()
+	defer asset.syncData.mu.Unlock()
+
 	// prevent usage discovery if the wallet is syncing.
-	if asset.IsSyncing() {
+	if asset.syncData.syncing {
 		return errors.New(utils.ErrSyncAlreadyInProgress)
 	}
 
 	// Prevent usage discovery if wallet isn't synced.
-	if !asset.IsSynced() {
+	if !asset.syncData.synced {
 		return errors.New(utils.ErrNotSynced)
 	}
 
-	// rescan from genesis block. Todo: Allow users to supply rescanpoint.
-	startBlock := asset.Internal().DCR.ChainParams().GenesisHash
+	// The sync goes on under the discovery: cancelSync stays the sync's, and
+	// cancels both.
+	ctx, active := asset.syncData.syncCtx, asset.syncData.activeSyncData
+	asset.syncData.syncing = true
+	asset.startDiscoveryProgress()
 
 	go func() {
 		defer func() {
 			asset.syncData.mu.Lock()
-			asset.syncData.syncing = false
-			asset.syncData.cancelSync = nil
-			asset.syncData.mu.Unlock()
-			asset.discoverAddressesFinished()
+			defer asset.syncData.mu.Unlock()
+			// Otherwise this sync has ended, and the state may be a later one's.
+			if asset.syncData.activeSyncData == active {
+				asset.syncData.syncing = false
+				active.isAddressDiscovery = false
+				active.genSyncProgress = nil
+				active.stopDiscoveryProgress()
+				active.scanStartTime = time.Time{}
+			}
 		}()
 
-		ctx, cancel := asset.ShutdownContextWithCancel()
-
-		asset.syncData.mu.Lock()
-		asset.syncData.syncing = true
-		asset.syncData.cancelSync = cancel
-		asset.syncData.mu.Unlock()
-
-		asset.discoverAddressesStarted()
-
-		err := asset.Internal().DCR.DiscoverActiveAddresses(ctx, netBackend, &startBlock, !asset.Internal().DCR.Locked(), gapLimit)
+		err := dcrw.DiscoverActiveAddresses(ctx, netBackend, &startBlock, !dcrw.Locked(), gapLimit)
 		if err != nil {
 			log.Error(err)
 		}

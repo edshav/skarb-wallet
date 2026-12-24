@@ -300,7 +300,11 @@ func (asset *Asset) fetchHeadersFinished() {
 func (asset *Asset) discoverAddressesStarted() {
 	asset.syncData.mu.Lock()
 	defer asset.syncData.mu.Unlock()
+	asset.startDiscoveryProgress()
+}
 
+// startDiscoveryProgress is called with syncData.mu held.
+func (asset *Asset) startDiscoveryProgress() {
 	active := asset.syncData.activeSyncData
 	if !asset.syncData.syncing || active == nil || !active.scanStartTime.IsZero() {
 		return // no sync in progress, or already started
@@ -451,12 +455,19 @@ func (asset *Asset) discoverAddressesFinished() {
 
 func (asset *Asset) stopUpdatingAddressDiscoveryProgress() {
 	asset.syncData.mu.Lock()
-	if asset.syncData.activeSyncData != nil && asset.syncData.activeSyncData.addressDiscoveryCompletedOrCanceled != nil {
-		close(asset.syncData.activeSyncData.addressDiscoveryCompletedOrCanceled)
-		asset.syncData.activeSyncData.addressDiscoveryCompletedOrCanceled = nil
-		asset.syncData.activeSyncData.addrDiscoveryTimeSpent = time.Since(asset.syncData.activeSyncData.scanStartTime)
+	if asset.syncData.activeSyncData != nil {
+		asset.syncData.activeSyncData.stopDiscoveryProgress()
 	}
 	asset.syncData.mu.Unlock()
+}
+
+// stopDiscoveryProgress is called with syncData.mu held.
+func (active *activeSyncData) stopDiscoveryProgress() {
+	if active.addressDiscoveryCompletedOrCanceled != nil {
+		close(active.addressDiscoveryCompletedOrCanceled)
+		active.addressDiscoveryCompletedOrCanceled = nil
+		active.addrDiscoveryTimeSpent = time.Since(active.scanStartTime)
+	}
 }
 
 // Blocks Scan Callbacks
@@ -619,6 +630,7 @@ func (asset *Asset) resetSyncData() {
 	asset.syncData.mu.Lock()
 	asset.syncData.syncing = false
 	asset.syncData.synced = false
+	asset.syncData.syncCtx = nil
 	asset.syncData.cancelSync = nil
 	close(asset.syncData.syncCanceled)
 	asset.syncData.syncCanceled = nil

@@ -2,14 +2,18 @@ package dcr
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/asdine/storm"
+	"github.com/jrick/bitset"
 	"github.com/monetarium/monetarium-node/chaincfg/chainhash"
+	"github.com/monetarium/monetarium-node/txscript/stdaddr"
 	"github.com/monetarium/monetarium-node/wire"
+	w "github.com/monetarium/monetarium-wallet/wallet"
 
 	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
 	"github.com/monetarium/skarb-wallet/libwallet/utils"
@@ -479,5 +483,151 @@ func TestIndexTransactionsUnloaded(t *testing.T) {
 	<-unloaded
 	if got := <-indexed; got != error(utils.ErrDCRNotInitialized) {
 		t.Errorf("index pass on an unloaded wallet: %v, want %v", got, utils.ErrDCRNotInitialized)
+	}
+}
+
+// headersStage waits until a real sync with no peers waits for headers, where
+// it stays, and clears the stage's start time, as the stages after it do.
+func headersStage(t *testing.T, asset *Asset) {
+	t.Helper()
+	waitFor(t, "the headers stage", func() bool { return asset.CurrentSyncStage() == HeadersFetchSyncStage })
+	asset.syncData.mu.Lock()
+	asset.syncData.activeSyncData.scanStartTime = time.Time{}
+	asset.syncData.mu.Unlock()
+}
+
+// syncedSync starts a real sync and marks it synced: with no peers it stays
+// where a synced wallet's syncer is, running, with its network backend set.
+func syncedSync(t *testing.T, asset *Asset) {
+	t.Helper()
+	startSync(t, asset)
+	headersStage(t, asset)
+	waitFor(t, "the network backend", func() bool {
+		_, err := asset.Internal().DCR.NetworkBackend()
+		return err == nil
+	})
+	asset.syncData.mu.Lock()
+	asset.syncData.syncing = false
+	asset.syncData.synced = true
+	asset.syncData.mu.Unlock()
+}
+
+// discoveryBackend stands in for the syncer's network. A gap-limit discovery
+// asks it first which addresses are used, as it asks a node's RPC.
+type discoveryBackend struct {
+	w.OfflineNetworkBackend
+	used func(context.Context) error
+}
+
+func (b discoveryBackend) UsedAddresses(ctx context.Context, _ []stdaddr.Address) (bitset.Bytes, error) {
+	return nil, b.used(ctx)
+}
+
+// TestRestartAfterDiscoverUsage: once a gap-limit discovery has ended, a
+// restart still stops the sync and starts a new one.
+func TestRestartAfterDiscoverUsage(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	syncedSync(t, asset)
+	asset.updateGeneralSyncProgress(&sharedW.GeneralSyncProgress{}) // as a report leaves it
+	started := make(chan struct{})
+	start := sync.OnceFunc(func() { close(started) })
+	asset.Internal().DCR.SetNetworkBackend(discoveryBackend{used: func(context.Context) error {
+		start()
+		return errors.New("no answer")
+	}})
+	if err := asset.DiscoverUsage(20); err != nil {
+		t.Fatal(err)
+	}
+	waitClosed(t, started, "the discovery to start")
+	waitFor(t, "the discovery to end", func() bool { return !asset.IsSyncing() })
+	asset.syncData.mu.RLock()
+	active := asset.syncData.activeSyncData
+	if active.isAddressDiscovery || !active.scanStartTime.IsZero() || active.addressDiscoveryCompletedOrCanceled != nil ||
+		active.genSyncProgress != nil {
+		t.Error("the discovery's state outlives it, so the next one reports no progress")
+	}
+	asset.syncData.mu.RUnlock()
+	restartSync(t, asset)
+}
+
+// TestDiscoverUsageRefused: a gap-limit discovery starts only on a synced
+// wallet, with no other one running.
+func TestDiscoverUsageRefused(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	asset.Internal().DCR.SetNetworkBackend(discoveryBackend{used: func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}})
+	if err := asset.DiscoverUsage(20); err == nil || err.Error() != utils.ErrNotSynced {
+		t.Errorf("discovery with no sync: %v, want %s", err, utils.ErrNotSynced)
+	}
+	syncedSync(t, asset)
+	if err := asset.DiscoverUsage(20); err != nil {
+		t.Fatal(err)
+	}
+	if err := asset.DiscoverUsage(20); err == nil || err.Error() != utils.ErrSyncAlreadyInProgress {
+		t.Errorf("second discovery: %v, want %s", err, utils.ErrSyncAlreadyInProgress)
+	}
+}
+
+// TestCancelSyncDuringDiscoverUsage: a cancel ends a running gap-limit
+// discovery and the sync under it.
+func TestCancelSyncDuringDiscoverUsage(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	syncedSync(t, asset)
+	started, ended := make(chan struct{}), make(chan struct{})
+	start, end := sync.OnceFunc(func() { close(started) }), sync.OnceFunc(func() { close(ended) })
+	asset.Internal().DCR.SetNetworkBackend(discoveryBackend{used: func(ctx context.Context) error {
+		start()
+		<-ctx.Done()
+		end()
+		return ctx.Err()
+	}})
+	if err := asset.DiscoverUsage(20); err != nil {
+		t.Fatal(err)
+	}
+	waitClosed(t, started, "the discovery to start")
+	select {
+	case <-cancelSync(asset):
+	case <-time.After(10 * time.Second):
+		t.Fatal("CancelSync still waiting for a sync it did not cancel")
+	}
+	if asset.IsConnectedToDecredNetwork() {
+		t.Error("the sync is still running after CancelSync")
+	}
+	waitClosed(t, ended, "the discovery to end with its sync")
+}
+
+// TestRestartDuringDiscoverUsage: a restart cancels a running gap-limit
+// discovery, whose own end then leaves the later sync alone.
+func TestRestartDuringDiscoverUsage(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	syncedSync(t, asset)
+	started, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	start, cancel := sync.OnceFunc(func() { close(started) }), sync.OnceFunc(func() { close(canceled) })
+	asset.Internal().DCR.SetNetworkBackend(discoveryBackend{used: func(ctx context.Context) error {
+		start()
+		<-ctx.Done()
+		cancel()
+		<-release
+		return ctx.Err()
+	}})
+	if err := asset.DiscoverUsage(20); err != nil {
+		t.Fatal(err)
+	}
+	waitClosed(t, started, "the discovery to start")
+	restartSync(t, asset)
+	waitClosed(t, canceled, "the discovery to end with its sync")
+	headersStage(t, asset)
+	asset.discoverAddressesStarted() // the later sync's own discovery
+	close(release)
+	time.Sleep(500 * time.Millisecond) // for the old discovery's goroutine to end
+	if !asset.IsSyncing() || !asset.IsAddressDiscovering() {
+		t.Error("an old discovery's end changed a later sync's state")
+	}
+	asset.syncData.mu.RLock()
+	defer asset.syncData.mu.RUnlock()
+	if asset.syncData.cancelSync == nil || asset.syncData.activeSyncData.addressDiscoveryCompletedOrCanceled == nil {
+		t.Error("an old discovery's end cleared a later sync's cancel or progress")
 	}
 }
