@@ -453,17 +453,25 @@ func (asset *Asset) RecoverUnregisteredVSPTickets() error {
 		log.Infof("RecoverUnregisteredVSPTickets: %d unmanaged live tickets, %d VSP target(s)",
 			len(tickets), len(targets))
 		if len(tickets) > 0 {
-			acct := asset.vspFeeAccount(ctx, nil)
+			// A client pays from its own account: each ticket's fee comes from
+			// the account that bought it.
+			byAcct := make(map[int32][]*w.VSPTicket)
+			for _, ticket := range tickets {
+				acct := asset.vspFeeAccount(ctx, ticket)
+				byAcct[acct] = append(byAcct[acct], ticket)
+			}
 			for _, t := range targets {
-				client, err := asset.VSPClient(acct, t.host, t.pubKey)
-				if err != nil {
-					log.Warnf("RecoverUnregisteredVSPTickets: client %s: %v", t.host, err)
-					continue
-				}
 				log.Infof("Checking %d unmanaged tickets against %s (skip if VSP does not know them)",
 					len(tickets), t.host)
-				if err := client.ProcessManagedTickets(ctx, tickets); err != nil {
-					log.Warnf("ProcessManagedTickets %s: %v", t.host, err)
+				for acct, tickets := range byAcct {
+					client, err := asset.VSPClient(acct, t.host, t.pubKey)
+					if err != nil {
+						log.Warnf("RecoverUnregisteredVSPTickets: client %s: %v", t.host, err)
+						break
+					}
+					if err := client.ProcessManagedTickets(ctx, tickets); err != nil {
+						log.Warnf("ProcessManagedTickets %s: %v", t.host, err)
+					}
 				}
 			}
 		}
