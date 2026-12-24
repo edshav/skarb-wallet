@@ -2,9 +2,20 @@ package root
 
 import (
 	"errors"
+	"image"
 	"testing"
+	"time"
 
+	"gioui.org/io/input"
+	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+
+	"github.com/monetarium/skarb-wallet/app"
 	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
+	"github.com/monetarium/skarb-wallet/ui/assets"
+	"github.com/monetarium/skarb-wallet/ui/cryptomaterial"
 	"github.com/monetarium/skarb-wallet/ui/load"
 )
 
@@ -136,4 +147,65 @@ func TestUnlockForSync(t *testing.T) {
 			t.Errorf("%s: locked %v, want %v", c.name, c.w.locked, c.wantLocked)
 		}
 	}
+}
+
+// promptWallet is a locked wallet with no accounts found: the sync switch asks
+// for its password.
+type promptWallet struct {
+	syncWallet
+	password string
+	relocked chan struct{}
+}
+
+func (w *promptWallet) UnlockWallet(password string) error {
+	w.password = password
+	return w.syncWallet.UnlockWallet(password)
+}
+
+func (w *promptWallet) IsWatchingOnlyWallet() bool       { return false }
+func (w *promptWallet) ContainsDiscoveredAccounts() bool { return false }
+func (w *promptWallet) LockWallet()                      { close(w.relocked) }
+
+// TestSyncPromptLocksAgain: the password typed into the sync switch's dialog
+// unlocks the wallet only for its sync.
+func TestSyncPromptLocksAgain(t *testing.T) {
+	th := cryptomaterial.NewTheme(assets.FontCollection(), assets.DecredIcons, false)
+	hp := NewHomePage(&load.Load{AppInfo: &load.AppInfo{}, Theme: th})
+	nav := app.NewSimpleWindowNavigator(func() {})
+	hp.OnAttachedToNavigator(nav)
+	w := &promptWallet{
+		syncWallet: syncWallet{locked: true, syncErr: errors.New("no sync")},
+		relocked:   make(chan struct{}),
+	}
+	hp.toggleWalletSync(w, nil)
+	prompt := nav.TopModal()
+	if prompt == nil {
+		t.Fatal("the sync switch did not ask for the password")
+	}
+	router := new(input.Router)
+	gtx := layout.Context{Ops: new(op.Ops), Source: router.Source(), Now: time.Now(),
+		Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(800, 600))}
+	frame := func() {
+		prompt.Handle(gtx)
+		prompt.Layout(gtx)
+		router.Frame(gtx.Ops)
+		gtx.Ops.Reset()
+	}
+	frame()
+	frame() // the password field has the focus from here
+	router.Queue(key.EditEvent{Text: "pass"})
+	frame()
+	router.Queue(key.Event{Name: key.NameReturn, State: key.Press})
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); {
+		frame() // the dialog takes the key in a later frame
+		select {
+		case <-w.relocked:
+			if w.password != "pass" {
+				t.Errorf("the wallet got the password %q, want %q", w.password, "pass")
+			}
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	t.Error("the wallet stays unlocked after its sync did not start")
 }
