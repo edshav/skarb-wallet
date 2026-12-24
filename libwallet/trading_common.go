@@ -14,7 +14,7 @@ import (
 var (
 	ErrTradingNotAvailable = errors.New("trading_not_available")
 	ErrTradingSetUp        = errors.New("trading_already_set_up")
-	ErrTradingTurningOn    = errors.New("trading_turning_on")
+	ErrTradingTurningOn    = errors.New(utils.ErrTradingTurningOn)
 	// ErrTradingDataExists: the wipe is refused while core holds credentials.
 	ErrTradingDataExists = errors.New("trading_data_exists")
 	// ErrTradingDataCheck: the wipe's check failed, before any removal.
