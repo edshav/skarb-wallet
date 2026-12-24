@@ -8,6 +8,33 @@ import (
 	sharedW "github.com/monetarium/skarb-wallet/libwallet/assets/wallet"
 )
 
+// TestPassphraseSpaces: a passphrase opens its wallet exactly as it was set, a
+// space at either end included, and a stray space is refused.
+func TestPassphraseSpaces(t *testing.T) {
+	for _, pass := range []string{"pass", " pass", "pass "} {
+		asset := newUnlockableAsset(t, pass)
+		for _, typed := range []string{"pass", " pass", "pass "} {
+			good := typed == pass
+			if err := asset.UnlockWallet(typed); (err == nil) != good {
+				t.Errorf("passphrase %q, unlock with %q: %v", pass, typed, err)
+			}
+			asset.LockWallet()
+
+			release := asset.holdUnlock()
+			if err := asset.unlockHeld(typed); (err == nil) != good {
+				t.Errorf("passphrase %q, work on the locked wallet with %q: %v", pass, typed, err)
+			}
+			if err := asset.unlockHeldWith(asset.Wallet.UnlockWallet, pass); err != nil {
+				t.Fatal(err)
+			}
+			if err := asset.unlockHeld(typed); (err == nil) != good {
+				t.Errorf("passphrase %q, work on the unlocked wallet with %q: %v", pass, typed, err)
+			}
+			release()
+		}
+	}
+}
+
 // TestPassphraseChangeUndo checks a spending passphrase change whose save
 // fails: the wallet goes back to the old passphrase, and so do the seed and
 // the passphrase type in memory, so the seed check and a later change work

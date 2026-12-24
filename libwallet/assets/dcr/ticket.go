@@ -180,7 +180,7 @@ func (asset *Asset) holdUnlock() (release func()) {
 // unlockHeld unlocks the wallet for the caller's holdUnlock hold, or checks the
 // passphrase if it is unlocked already.
 func (asset *Asset) unlockHeld(passphrase string) error {
-	return asset.unlockHeldWith(asset.UnlockWallet, strings.TrimSpace(passphrase))
+	return asset.unlockHeldWith(asset.UnlockWallet, passphrase)
 }
 
 // unlockHeldWith is unlockHeld with the unlock function to use.
@@ -548,7 +548,6 @@ func (asset *Asset) ProcessUnpaidVSPTickets() error {
 // for live tickets the VSP already knows (seed restore / missing host
 // row). Solo tickets are not registered.
 func (asset *Asset) UnlockWallet(privPass string) error {
-	privPass = strings.TrimSpace(privPass)
 	if err := asset.Wallet.UnlockWallet(privPass); err != nil {
 		return err
 	}

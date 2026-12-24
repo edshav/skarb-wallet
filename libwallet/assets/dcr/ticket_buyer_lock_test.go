@@ -24,12 +24,14 @@ import (
 
 const buyerPass = "spending pass"
 
-// newBuyerAsset makes a wallet that closes only after the buyer's runs and the
+func newBuyerAsset(t *testing.T) *Asset { return newUnlockableAsset(t, buyerPass) }
+
+// newUnlockableAsset makes a wallet that closes only after the buyer's runs and the
 // VSP recovery each UnlockWallet starts have ended: the recovery panics on a
 // closed wallet.
-func newBuyerAsset(t *testing.T) *Asset {
+func newUnlockableAsset(t *testing.T, pass string) *Asset {
 	t.Helper()
-	asset, _ := newTestAsset(t, buyerPass)
+	asset, _ := newTestAsset(t, pass)
 	t.Cleanup(func() {
 		_ = asset.StopAutoTicketsPurchase() // fails when none runs
 		buf := make([]byte, 1<<20)
@@ -416,9 +418,9 @@ func TestHoldUnlockWhile(t *testing.T) {
 	})
 }
 
-// TestUnlockHeld: work takes the right passphrase of an unlocked wallet, with
-// spaces around it or with no stored seed to check it against, and leaves the
-// wallet unlocked if the user had unlocked it.
+// TestUnlockHeld: work takes the right passphrase of an unlocked wallet, also
+// with no stored seed to check it against, and leaves the wallet unlocked if
+// the user had unlocked it.
 func TestUnlockHeld(t *testing.T) {
 	for _, noSeed := range []bool{false, true} {
 		for _, byUser := range []bool{false, true} {
@@ -434,7 +436,7 @@ func TestUnlockHeld(t *testing.T) {
 				}
 				release := asset.holdUnlock()
 				for range 2 {
-					if err := asset.unlockHeld(" " + buyerPass + " "); err != nil {
+					if err := asset.unlockHeld(buyerPass); err != nil {
 						t.Fatalf("right passphrase refused: %v", err)
 					}
 				}
