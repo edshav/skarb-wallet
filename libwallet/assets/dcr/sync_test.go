@@ -341,6 +341,11 @@ func TestSpvSyncOnce(t *testing.T) {
 		if started != 1 {
 			t.Fatalf("%d of 2 syncs started, want 1", started)
 		}
+		asset.syncData.mu.RLock()
+		if asset.syncData.activeSyncData.syncer == nil {
+			t.Error("the refused call replaced the running sync's data")
+		}
+		asset.syncData.mu.RUnlock()
 		asset.CancelSync()
 		waitFor(t, "the sync to end", func() bool { return !asset.IsSyncing() })
 	}
@@ -377,7 +382,7 @@ func TestDiscoveryStartsOnce(t *testing.T) {
 }
 
 // TestDiscoveryProgressStops: no progress is reported for a discovery that has
-// been stopped, however soon after its start.
+// been stopped, however soon after its start, and it is for one left running.
 func TestDiscoveryProgressStops(t *testing.T) {
 	t.Parallel()
 	asset, _ := newTestAsset(t, "pass")
@@ -399,6 +404,37 @@ func TestDiscoveryProgressStops(t *testing.T) {
 	case <-reports:
 		t.Fatal("progress reported for a stopped discovery")
 	case <-time.After(6 * time.Second): // the progress ticks every 5
+	}
+	asset.discoverAddressesStarted()
+	waitClosed(t, reports, "a running discovery's progress")
+	asset.stopUpdatingAddressDiscoveryProgress()
+}
+
+// TestDiscoveryProgressOwnData: a discovery's progress works on its own data,
+// with its sync gone and with a later one running.
+func TestDiscoveryProgressOwnData(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	syncRunning(asset)
+	stopped := make(chan bool)
+	close(stopped)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("progress of a discovery whose sync is gone: %v", r)
+				asset.syncData.mu.Unlock() // the panic left it locked
+			}
+		}()
+		asset.updateAddressDiscoveryProgress(&activeSyncData{}, stopped)
+	}()
+	later := &activeSyncData{totalInactiveDuration: time.Minute}
+	asset.syncData.mu.Lock()
+	asset.syncData.activeSyncData = later
+	asset.syncData.mu.Unlock()
+	asset.updateAddressDiscoveryProgress(&activeSyncData{}, stopped)
+	asset.syncData.mu.RLock()
+	defer asset.syncData.mu.RUnlock()
+	if !later.scanStartTime.IsZero() || later.totalInactiveDuration != time.Minute {
+		t.Error("an old discovery's progress changed a later sync's data")
 	}
 }
 
@@ -437,6 +473,9 @@ func TestSyncLost(t *testing.T) {
 	}
 	asset.syncedWallet(true)
 	waitClosed(t, completed, "the sync to complete")
+	if !asset.Synced() {
+		t.Error("a synced wallet does not read as synced")
+	}
 	asset.dbMutex.Lock() // an index pass waits here, and its report with it
 	asset.syncedWallet(false)
 	select {
@@ -588,6 +627,9 @@ func TestCancelSyncDuringDiscoverUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitClosed(t, started, "the discovery to start")
+	if !asset.IsAddressDiscovering() {
+		t.Error("a running gap-limit discovery is not shown as one")
+	}
 	select {
 	case <-cancelSync(asset):
 	case <-time.After(10 * time.Second):
@@ -653,6 +695,96 @@ func TestCancelSyncKeepsLaterListener(t *testing.T) {
 	if n := len(asset.syncData.txListenersDone); n != 1 || asset.syncData.txListenersDone[0] != later {
 		t.Errorf("%d tx listeners left after the cancel, want the later sync's", n)
 	}
+}
+
+// TestCancelSyncsTogether: two cancels waiting for the same tx listeners both
+// return. The later listener makes the first cancel to finish move entries of
+// the list, which the race detector sees if the other reads the same one.
+func TestCancelSyncsTogether(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	first, second, later := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	close(later)
+	asset.syncData.mu.Lock()
+	asset.syncData.txListenersDone = append(make([]chan struct{}, 0, 3), first, second)
+	asset.syncData.mu.Unlock()
+	one, other := cancelSync(asset), cancelSync(asset)
+	time.Sleep(200 * time.Millisecond) // for both to wait for the first
+	asset.syncData.mu.Lock()
+	asset.syncData.txListenersDone = append(asset.syncData.txListenersDone, later)
+	asset.syncData.mu.Unlock()
+	close(first)
+	close(second)
+	waitClosed(t, one, "a CancelSync")
+	waitClosed(t, other, "the other CancelSync")
+}
+
+// TestShutdownWaitsHoweverMade: a wallet's shutdown waits for the tx listener
+// of a sync that ended before it, whichever way the wallet was made.
+func TestShutdownWaitsHoweverMade(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storm.Open(filepath.Join(dir, "wallets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := db.Init(&sharedW.Wallet{}); err != nil {
+		t.Fatal(err)
+	}
+	params := &sharedW.InitParams{RootDir: dir, NetType: utils.Simulation, DB: db, DbDriver: "bdb"}
+	auth := func(name string) *sharedW.AuthInfo {
+		return &sharedW.AuthInfo{Name: name, PrivatePass: "pass",
+			PrivatePassType: sharedW.PassphraseTypePass, WordSeedType: sharedW.WordSeed33}
+	}
+	check := func(how string, a sharedW.Asset, err error) *Asset {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", how, err)
+		}
+		asset, busy := a.(*Asset), make(chan struct{})
+		asset.syncData.mu.Lock()
+		asset.syncData.txListenersDone = []chan struct{}{busy}
+		asset.syncData.mu.Unlock()
+		down := make(chan struct{})
+		go func() {
+			asset.Shutdown()
+			close(down)
+		}()
+		select {
+		case <-down:
+			t.Errorf("a %s wallet was unloaded under the sync's tx listener", how)
+		case <-time.After(500 * time.Millisecond):
+		}
+		close(busy)
+		waitClosed(t, down, "the shutdown")
+		return asset
+	}
+
+	a, err := CreateNewWallet(auth("created"), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := a.(*Asset).DecryptSeed("pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xpub, err := a.(*Asset).GetExtendedPubKey(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := check("created", a, nil)
+	var row sharedW.Wallet
+	if err := db.One("ID", created.ID, &row); err != nil {
+		t.Fatal(err)
+	}
+	a, err = LoadExisting(&row, params)
+	if err == nil {
+		err = a.OpenWallet()
+	}
+	check("loaded", a, err)
+	a, err = RestoreWallet(seed, auth("restored"), params)
+	check("restored", a, err)
+	a, err = CreateWatchOnlyWallet("watch-only", xpub, params)
+	check("watch-only", a, err)
 }
 
 // TestShutdownWaitsForEndedSync: a shutdown waits for the tx listener of a
