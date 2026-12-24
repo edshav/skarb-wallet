@@ -103,6 +103,9 @@ type ManualCoinSelectionPage struct {
 	strAssetType      string
 
 	sendPage *Page
+	// destination is the send page's address as the page opens: the size is
+	// computed on a goroutine too, which must not read the address field.
+	destination string
 }
 
 type componentProperties struct {
@@ -134,6 +137,8 @@ func NewManualCoinSelectionPage(l *load.Load, sendPage *Page) *ManualCoinSelecti
 		UTXOList:    l.Theme.NewClickableList(layout.Vertical),
 		addressCopy: make([]*cryptomaterial.Clickable, 0),
 		sendPage:    sendPage,
+		// Access to coin selection page is restricted unless destination address is selected.
+		destination: sendPage.recipients[0].destinationAddress(),
 	}
 
 	if sendPage.modalLayout != nil {
@@ -427,9 +432,7 @@ func utxoAtoms(utxo *sharedW.UnspentOutput) *big.Int {
 func (pg *ManualCoinSelectionPage) computeUTXOsSize() string {
 	wallet := pg.sendPage.selectedWallet
 
-	// Access to coin selection page is restricted unless destination address is selected.
-	destination := pg.sendPage.recipients[0].destinationAddress()
-	feeNSize, err := wallet.ComputeTxSizeEstimation(destination, pg.selectedUTXOrows)
+	feeNSize, err := wallet.ComputeTxSizeEstimation(pg.destination, pg.selectedUTXOrows)
 	if err != nil {
 		log.Error(err)
 	}
