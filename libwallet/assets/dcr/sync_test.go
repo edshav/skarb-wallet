@@ -340,3 +340,80 @@ func TestSpvSyncOnce(t *testing.T) {
 		waitFor(t, "the sync to end", func() bool { return !asset.IsSyncing() })
 	}
 }
+
+// discoverySync sets the state of a sync about to discover addresses.
+func discoverySync(asset *Asset) {
+	syncRunning(asset)
+	asset.syncData.mu.Lock()
+	asset.syncData.activeSyncData = &activeSyncData{}
+	asset.syncData.mu.Unlock()
+}
+
+// TestDiscoveryStartsOnce: a discovery's progress starts only with a sync
+// running, and only once.
+func TestDiscoveryStartsOnce(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	discoverySync(asset)
+	started := func(syncing bool) chan bool {
+		asset.syncData.mu.Lock()
+		asset.syncData.syncing = syncing
+		asset.syncData.mu.Unlock()
+		asset.discoverAddressesStarted()
+		asset.syncData.mu.RLock()
+		defer asset.syncData.mu.RUnlock()
+		return asset.syncData.activeSyncData.addressDiscoveryCompletedOrCanceled
+	}
+	if started(false) != nil {
+		t.Error("a discovery's progress started with no sync running")
+	}
+	if first := started(true); first == nil || started(true) != first {
+		t.Error("a discovery's progress did not start, or started twice")
+	}
+}
+
+// TestDiscoveryProgressStops: no progress is reported for a discovery that has
+// been stopped, however soon after its start.
+func TestDiscoveryProgressStops(t *testing.T) {
+	t.Parallel()
+	asset, _ := newTestAsset(t, "pass")
+	discoverySync(asset)
+	reports := make(chan struct{}, 100)
+	if err := asset.AddSyncProgressListener(&sharedW.SyncProgressListener{
+		OnAddressDiscoveryProgress: func(*sharedW.AddressDiscoveryProgressReport) { reports <- struct{}{} },
+	}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	for range 200 {
+		asset.discoverAddressesStarted()
+		asset.stopUpdatingAddressDiscoveryProgress()
+		asset.syncData.mu.Lock()
+		asset.syncData.activeSyncData.scanStartTime = time.Time{} // lets the next one start
+		asset.syncData.mu.Unlock()
+	}
+	select {
+	case <-reports:
+		t.Fatal("progress reported for a stopped discovery")
+	case <-time.After(6 * time.Second): // the progress ticks every 5
+	}
+}
+
+// TestDiscoveryProgressSyncEnds: the sync may end while a progress report is
+// on its way to the listeners.
+func TestDiscoveryProgressSyncEnds(t *testing.T) {
+	asset, _ := newTestAsset(t, "pass")
+	discoverySync(asset)
+	if err := asset.AddSyncProgressListener(&sharedW.SyncProgressListener{
+		OnAddressDiscoveryProgress: func(*sharedW.AddressDiscoveryProgressReport) { asset.resetSyncData() },
+	}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("a report on its way when the sync ended: %v", r)
+			asset.syncData.mu.Unlock() // the panic left it locked
+		}
+	}()
+	asset.publishAddressDiscoveryProgress(&sharedW.AddressDiscoveryProgressReport{
+		GeneralSyncProgress: &sharedW.GeneralSyncProgress{},
+	})
+}
